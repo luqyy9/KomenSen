@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
-import { load, resetDemo, balances, billsDueSoon } from '../lib/store.js';
+import React, { useEffect, useState } from 'react';
+import { load, save, resetDemo, balances, billsDueSoon } from '../lib/store.js';
 import { RM } from '../lib/money.js';
 import Home from './tabs/Home.jsx';
 import ReceiptTab from './tabs/ReceiptTab.jsx';
@@ -19,9 +19,32 @@ const TABS = [
 
 export default function Page() {
   const [tab, setTab] = useState('home');
-  const [state, setState] = useState(load);
+  const [state, setState] = useState(null);
 
-  const update = (fn) => setState((s) => fn(structuredClone(s)));
+  // localStorage only exists after mount. Rendering the same shell on the server
+  // and the first client paint avoids hydration mismatches for returning users.
+  useEffect(() => {
+    // Client-only data: localStorage cannot be read during render or hydration.
+    // oxlint-disable-next-line react/set-state-in-effect
+    setState(load());
+  }, []);
+
+  const update = (fn) => setState((s) => {
+    const next = fn(structuredClone(s));
+    save(next);
+    return next;
+  });
+
+  if (!state) {
+    return (
+      <div className="app">
+        <header className="topbar">
+          <h1>SelfDuit</h1>
+        </header>
+        <main className="view" />
+      </div>
+    );
+  }
 
   const bal = balances(state);
   const reminders = billsDueSoon(state);

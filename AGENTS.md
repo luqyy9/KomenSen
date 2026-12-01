@@ -16,7 +16,7 @@ Project instructions for coding agents working in this repository.
 | --- | --- | --- |
 | `brainstorming` | `obra/superpowers` | Before any creative work: features, components, behaviour changes, plans |
 | `writing-plans` | `obra/superpowers` | Turning a spec or requirements into a multi-step implementation plan |
-| `test-driven-development` | `obra/superpowers` | Implementing any feature or bugfix, once a test runner exists |
+| `test-driven-development` | `obra/superpowers` | Implementing any feature or bugfix — write the failing test first, then make it pass |
 | `verification-before-completion` | `obra/superpowers` | Before claiming work is done, fixed or passing |
 | `requesting-code-review` | `obra/superpowers` | Before merging or handing off a major change |
 | `ui-ux-pro-max` | `nextlevelbuilder/ui-ux-pro-max-skill` | Designing, building or reviewing any interface — pages, components, design systems, accessibility, responsive layout, typography, colour |
@@ -31,7 +31,8 @@ The four React Native/Expo skills only apply to an actual mobile target. This re
 
 - Next.js 16 (App Router) + React 19, JSX only (no TypeScript).
 - Lint with `npm run lint` (oxlint). Build with `npm run build`.
-- **No test runner is configured.** Do not claim TDD compliance or "tests pass" until a runner (e.g. Vitest) is added and executed. If a task needs tests, propose adding the runner first.
+- **Vitest is configured** for unit tests: `npm test` (single run) or `npm run test:watch`. Tests live beside the code as `src/**/*.test.{js,jsx}`; jsdom and Testing Library are set up in `vitest.setup.js`. Playwright is installed for browser tests but has no config or suite yet.
+- Do not claim TDD compliance or "tests pass" without the actual `npm test` output.
 - UI lives in `src/app/` with a tab-per-screen layout; shared logic in `src/lib/`.
 
 ## Working agreement

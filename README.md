@@ -15,6 +15,8 @@ npm run dev     # http://localhost:3000
 | `npm run build` | Production build |
 | `npm start` | Serve the production build |
 | `npm run lint` | Run oxlint |
+| `npm test` | Run the Vitest unit suite once |
+| `npm run test:watch` | Re-run tests on change |
 
 Requires Node.js **20.9 or newer** (Next.js 16 requirement).
 
@@ -42,7 +44,7 @@ src/lib/           # Shared state and money helpers
 AGENTS.md          # Agent instructions, including the skill-precedence policy
 ```
 
-There is no test runner configured yet. State is kept client-side, so no environment variables or backend services are required.
+Unit tests are run with Vitest (`npm test`), configured in `vitest.config.mjs` with jsdom and Testing Library. Playwright is installed for browser tests but has no config or suite yet. State is kept client-side, so no environment variables or backend services are required.
 
 ## Agent skills: Mobile App Development workflow
 

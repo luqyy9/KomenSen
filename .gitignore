@@ -24,6 +24,11 @@ playwright-report
 blob-report
 coverage
 
+# Environment and credentials
+.env
+.env.*
+serviceAccount*.json
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

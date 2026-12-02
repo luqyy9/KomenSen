@@ -327,6 +327,40 @@ label {
   display: flex;
 }
 
+.groupbar {
+  border-bottom: 1px solid var(--border);
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  display: flex;
+}
+
+.groupselect {
+  color: var(--accent);
+  flex: 1;
+  margin: 0;
+  font-weight: 600;
+}
+
+.tag {
+  color: var(--muted);
+  white-space: nowrap;
+  background: #f0f0f0;
+  border-radius: 10px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.tag-accent {
+  background: var(--accent-light);
+  color: var(--accent);
+}
+
+.tag-out {
+  color: var(--error);
+  background: #ffebee;
+}
+
 .barchart span:first-child {
   flex-shrink: 0;
   width: 80px;

@@ -2,26 +2,29 @@
 
 import React, { useState } from 'react';
 import { RM, toSen, todayISO, daysUntil } from '../../lib/money.js';
-import { computeBillShares, MEMBERS } from '../../lib/store.js';
+import * as db from '../../lib/db.js';
+import { computeBillShares, activeMembers, defaultSharers } from '../../lib/store.js';
 
-function newBill(type) {
+function newBill(group, me, type) {
   const today = todayISO();
+  const active = activeMembers(group);
   const base = {
     id: 'b' + Date.now(),
     type,
-    paidBy: 'A',
+    paidBy: me.id,
     posted: false,
     date: today,
-    totalSen: type === 'rent' ? 90000 : type === 'wifi' ? 12000 : 12000,
+    totalSen: type === 'rent' ? 90000 : 12000,
     mode: 'equal',
-    sharers: [...MEMBERS],
+    sharers: [...active],
+    periodFrom: today,
+    periodTo: today,
   };
   if (type === 'electricity') {
-    return { ...base, periodFrom: today, periodTo: today, dueDate: today, unitsKwh: 210,
-      acMembers: ['A'], acWeight: 6, nonAcWeight: 4 }; // weights are x10 (60 -> 6)
+    return { ...base, dueDate: today, unitsKwh: 210, acMembers: [me.id], acWeight: 6, nonAcWeight: 4 };
   }
   if (type === 'water') {
-    return { ...base, periodFrom: today, periodTo: today, dueDate: today, unitsM3: 12 };
+    return { ...base, dueDate: today, unitsM3: 12 };
   }
   if (type === 'fuel') {
     return { ...base, km: 100, efficiency: 12, fuelPriceSen: 205 };
@@ -29,10 +32,14 @@ function newBill(type) {
   return { ...base, dueDate: today, repeatsMonthly: true };
 }
 
-export default function BillsTab({ state, update }) {
+export default function BillsTab({ me, group, refresh }) {
   const [draft, setDraft] = useState(null);
 
-  const startNew = (type) => setDraft(newBill(type));
+  const memberIds = activeMembers(group);
+  const daysHome = group.daysHome || {};
+  const userName = (id) => (db.getDB().users[id] || { name: '?' }).name + (id === me.id ? ' (me)' : '');
+
+  const startNew = (type) => setDraft(newBill(group, me, type));
 
   if (!draft) {
     return (
@@ -43,24 +50,25 @@ export default function BillsTab({ state, update }) {
           <button className="btn big" onClick={() => startNew('water')}>💧 Water</button>
           <button className="btn big" onClick={() => startNew('wifi')}>📶 Wi-Fi</button>
           <button className="btn big" onClick={() => startNew('rent')}>🏠 Rent</button>
-          {state.fuel.sharedCar && <button className="btn big" onClick={() => startNew('fuel')}>⛽ Car fuel</button>}
+          <button className="btn big" onClick={() => startNew('fuel')}>⛽ Car fuel</button>
         </div>
         <p className="muted small">Uploading a bill photo/PDF is simulated with sample OCR values — edit anything.</p>
 
         <h3>Posted bills</h3>
-        {state.bills.filter((b) => b.posted).map((b) => (
+        {group.bills.filter((b) => b.posted).length === 0 && <p className="muted small">None yet.</p>}
+        {group.bills.filter((b) => b.posted).map((b) => (
           <div key={b.id} className="card">
             <div className="row"><strong>{b.type}</strong><span>{RM(b.totalSen)}</span></div>
-            <div className="row muted small"><span>Paid by {b.paidBy}</span><span>{b.date}</span></div>
-            {MEMBERS.map((m) => (
-              <div key={m} className="row small"><span>{m}</span><span>{RM(b.shares[m] || 0)}</span></div>
+            <div className="row muted small"><span>Paid by {userName(b.paidBy)}</span><span>{b.date}</span></div>
+            {Object.keys(b.shares || {}).map((m) => (
+              <div key={m} className="row small"><span>{userName(m)}</span><span>{RM(b.shares[m] || 0)}</span></div>
             ))}
           </div>
         ))}
 
         <h3>Upcoming (unposted)</h3>
-        {state.bills.filter((b) => !b.posted).length === 0 && <p className="muted small">Nothing pending.</p>}
-        {state.bills.filter((b) => !b.posted).map((b) => (
+        {group.bills.filter((b) => !b.posted).length === 0 && <p className="muted small">Nothing pending.</p>}
+        {group.bills.filter((b) => !b.posted).map((b) => (
           <div key={b.id} className="card">
             <div className="row"><strong>{b.type}</strong><span>{RM(b.totalSen)}</span></div>
             <div className="row muted small"><span>Due {b.dueDate}</span><span>{daysUntil(b.dueDate, todayISO())} days left</span></div>
@@ -75,21 +83,17 @@ export default function BillsTab({ state, update }) {
 
   const f = (k, v) => setDraft((d) => ({ ...d, [k]: v }));
 
-  // For fuel: derive total from km / efficiency / price
   const total = isFuel
     ? Math.round((draft.km / draft.efficiency) * draft.fuelPriceSen)
     : draft.totalSen;
 
-  const shares = isFuel
-    ? computeBillShares({ ...draft, type: 'fuel', mode: 'days', totalSen: total }, state)
-    : computeBillShares({ ...draft, totalSen: total }, state);
+  const shares = computeBillShares({ ...draft, totalSen: total }, memberIds, daysHome);
 
   const setMode = (mode) => f('mode', mode);
   const toggleSharer = (m) =>
     setDraft((d) => {
-      const cur = d.sharers || [...MEMBERS];
+      const cur = d.sharers || memberIds;
       const next = cur.includes(m) ? cur.filter((x) => x !== m) : [...cur, m];
-      // never allow zero sharers
       return { ...d, sharers: next.length ? next : cur };
     });
   const toggleAC = (m) =>
@@ -101,28 +105,28 @@ export default function BillsTab({ state, update }) {
     }));
 
   const post = () => {
-    update((s) => {
-      const b = { ...draft, totalSen: total, posted: true, shares };
-      s.bills.push(b);
-      // Wi-Fi and rent repeat monthly: schedule next occurrence on day 1
-      if ((b.type === 'wifi' || b.type === 'rent') && b.repeatsMonthly) {
-        const next = new Date();
-        next.setMonth(next.getMonth() + 1);
-        next.setDate(1);
-        s.bills.push({
-          ...b, id: 'b' + Math.random().toString(36).slice(2, 8), posted: false,
-          date: next.toISOString().slice(0, 10),
-          dueDate: next.toISOString().slice(0, 10),
-        });
-      }
-    });
+    const g = db.getGroup(group.id);
+    const b = { ...draft, totalSen: total, posted: true, shares };
+    g.bills.push(b);
+    if ((b.type === 'wifi' || b.type === 'rent') && b.repeatsMonthly) {
+      const next = new Date();
+      next.setMonth(next.getMonth() + 1);
+      next.setDate(1);
+      g.bills.push({
+        ...b, id: 'b' + Math.random().toString(36).slice(2, 8), posted: false,
+        date: next.toISOString().slice(0, 10),
+        dueDate: next.toISOString().slice(0, 10),
+      });
+    }
+    db.saveGroup(g);
     setDraft(null);
+    refresh();
   };
 
-  const zeroDays = draft.mode !== 'equal' && MEMBERS.every((m) => (state.daysHome[m] || 0) === 0);
+  const draftSharers = draft.sharers || memberIds;
+  const zeroDays = draft.mode !== 'equal' && memberIds.every((m) => (daysHome[m] || 0) === 0);
   const sharerDaysZero =
-    draft.mode === 'days' &&
-    (draft.sharers || [...MEMBERS]).every((m) => (state.daysHome[m] || 0) === 0);
+    draft.mode === 'days' && draftSharers.every((m) => (daysHome[m] || 0) === 0);
 
   return (
     <div>
@@ -131,20 +135,20 @@ export default function BillsTab({ state, update }) {
       <div className="card">
         <label>Split among (tap to include/exclude)</label>
         <div className="row btnrow">
-          {MEMBERS.map((m) => (
-            <button key={m} className={'btn pick' + ((draft.sharers || [...MEMBERS]).includes(m) ? ' selected' : '')}
-              onClick={() => toggleSharer(m)}>{m}</button>
+          {memberIds.map((m) => (
+            <button key={m} className={'btn pick' + (draftSharers.includes(m) ? ' selected' : '')}
+              onClick={() => toggleSharer(m)}>{userName(m)}</button>
           ))}
         </div>
-        <p className="muted small">Only selected members share this bill.</p>
+        <p className="muted small">Members who were in the house for the billing period are pre-selected.</p>
       </div>
 
       <div className="card">
         <label>Paid by</label>
         <div className="row btnrow">
-          {MEMBERS.map((m) => (
+          {memberIds.map((m) => (
             <button key={m} className={'btn pick' + (draft.paidBy === m ? ' selected' : '')}
-              onClick={() => f('paidBy', m)}>{m}</button>
+              onClick={() => f('paidBy', m)}>{userName(m)}</button>
           ))}
         </div>
       </div>
@@ -179,7 +183,7 @@ export default function BillsTab({ state, update }) {
         </div>
       )}
 
-      {!isFuel && (
+      {!isFuel && !isUtil && (
         <div className="card">
           <div className="row"><label className="inline">Total RM</label>
             <input type="number" step="0.01" className="narrow" value={(draft.totalSen / 100).toFixed(2)}
@@ -207,11 +211,20 @@ export default function BillsTab({ state, update }) {
       {draft.mode === 'days' && (
         <div className="card">
           <p className="muted small">Enter each person's days at home this period.</p>
-          {MEMBERS.map((m) => (
+          {memberIds.map((m) => (
             <div key={m} className="row">
-              <span>{m}</span>
-              <input type="number" min="0" className="narrow" value={state.daysHome[m]}
-                onChange={(e) => update((s) => { s.daysHome[m] = Math.max(0, parseInt(e.target.value) || 0); })} />
+              <span>{userName(m)}</span>
+              <input type="number" min="0" className="narrow"
+                value={daysHome[m] || 0}
+                onChange={(e) => {
+                  const v = Math.max(0, parseInt(e.target.value) || 0);
+                  setDraft((d) => d); // keep draft in sync visually
+                  const g = db.getGroup(group.id);
+                  g.daysHome = g.daysHome || {};
+                  g.daysHome[m] = v;
+                  db.saveGroup(g);
+                  f('__daysTick', Date.now());
+                }} />
             </div>
           ))}
         </div>
@@ -221,9 +234,9 @@ export default function BillsTab({ state, update }) {
         <div className="card">
           <p className="muted small">Tick who used the AC, then set weights (default 60 / 40). Weight × days at home.</p>
           <div className="row btnrow">
-            {MEMBERS.map((m) => (
+            {memberIds.map((m) => (
               <button key={m} className={'btn pick' + ((draft.acMembers || []).includes(m) ? ' selected' : '')}
-                onClick={() => toggleAC(m)}>{m}</button>
+                onClick={() => toggleAC(m)}>{userName(m)}</button>
             ))}
           </div>
           <div className="row"><label className="inline">AC weight</label>
@@ -237,8 +250,8 @@ export default function BillsTab({ state, update }) {
 
       <h3>Preview shares</h3>
       <div className="card">
-        {MEMBERS.map((m) => (
-          <div key={m} className="row"><span>{m}</span><strong>{RM(shares[m])}</strong></div>
+        {memberIds.map((m) => (
+          <div key={m} className="row"><span>{userName(m)}</span><strong>{RM(shares[m])}</strong></div>
         ))}
         <div className="row"><strong>Total</strong><strong>{RM(total)}</strong></div>
       </div>

@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import * as db from '../../lib/db.js';
 import { myGroupBalance, GROUP_TYPES } from '../../lib/store.js';
+import { activeIds, isFull } from '../../lib/membership.js';
 import { RM } from '../../lib/money.js';
 
 export default function GroupsScreen({ me, refresh, embedded, currentGroupId, onSwitch }) {
@@ -65,7 +66,7 @@ export default function GroupsScreen({ me, refresh, embedded, currentGroupId, on
   const group = detailGroup;
   if (view === 'detail' && group) {
     const isAdmin = db.isAdmin(group, me.id);
-    const full = db.isFull(group);
+    const full = isFull(group);
 
     const act = async (fn) => {
       const res = await fn();
@@ -89,7 +90,7 @@ export default function GroupsScreen({ me, refresh, embedded, currentGroupId, on
         <h2>{group.name}</h2>
         <div className="card">
           <div className="row"><span>Type</span><span>{group.type}</span></div>
-          <div className="row"><span>Members</span><span>{group.members.length} / {group.maxMembers}</span></div>
+          <div className="row"><span>Members</span><span>{activeIds(group).length} / {group.maxMembers}</span></div>
           <div className="row"><span>Invite code</span><strong>{group.inviteCode}</strong></div>
           <div className="row btnrow">
             <button className="btn ghost small" onClick={() => copyLink(group)}>Copy invite link</button>
@@ -194,7 +195,7 @@ export default function GroupsScreen({ me, refresh, embedded, currentGroupId, on
               <span>{g.type}</span>
             </div>
             <div className="row small muted">
-              <span>{g.members.filter((m) => !m.moveOut).length} member(s)</span>
+              <span>{activeIds(g).length} member(s)</span>
               <span className={bal > 0 ? 'pos' : bal < 0 ? 'neg' : ''}>My balance {bal === 0 ? 'RM0.00' : RM(bal)}</span>
             </div>
             <div className="row btnrow">

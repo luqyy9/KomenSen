@@ -1,6 +1,6 @@
 # KomenSen
 
-**SelfDuit** — a student bill-splitting and budget tracker. Built with Next.js 16 (App Router) and React 19, written in JSX and linted with oxlint.
+**KomenSen** — a student bill-splitting and budget tracker. Built with Next.js 16 (App Router) and React 19, written in JSX and linted with oxlint.
 
 ## Getting started
 

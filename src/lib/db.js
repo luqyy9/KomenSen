@@ -21,12 +21,19 @@ import {
   query,
   where,
   runTransaction,
+  arrayUnion,
+  writeBatch,
+  deleteField,
 } from 'firebase/firestore';
 import { auth, db } from './firebase.js';
+import { activeIds, adminIds, applyJoin, applyLeave } from './membership.js';
+import { splitUserPatch, mergeUser, rootToPrivate } from './users.js';
 
 const USERS = 'users';
 const GROUPS = 'groups';
 const COUNTERS = 'counters';
+const PRIVATE_DOC = 'profile';
+const USER_LOOKUPS = 'userLookups';
 
 export function uid(prefix = '') {
   return prefix + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
@@ -34,21 +41,28 @@ export function uid(prefix = '') {
 
 // ---------- session ----------
 
+function userPrivateRef(userId) {
+  return doc(db, USERS, userId, 'private', PRIVATE_DOC);
+}
+
 // Subscribes to Firebase auth state; cb receives the Firestore user profile
-// (or null). Returns an unsubscribe function.
+// (or null). Returns an unsubscribe function. On failure cb(null, err).
 export function watchUser(cb) {
   return onAuthStateChanged(auth, async (fbUser) => {
     if (!fbUser) { cb(null); return; }
-    cb(await profileByAuthUid(fbUser));
+    try {
+      cb(await profileByAuthUid(fbUser));
+    } catch (err) {
+      cb(null, err);
+    }
   });
 }
 
 export function currentUser() {
   const fbUser = auth.currentUser;
   if (!fbUser) return null;
-  // Synchronous best-effort read used for render gating; callers get the
-  // authoritative profile via watchUser.
-  return { id: fbUser.uid, name: fbUser.displayName || 'User', email: fbUser.email || '', photo: '', income: 80000, personalSpends: [], lastGroupId: null };
+  // Public fields only: income and personalSpends live in the private doc.
+  return { id: fbUser.uid, name: fbUser.displayName || 'User', email: fbUser.email || '', photo: '' };
 }
 
 export async function logout() {
@@ -91,13 +105,13 @@ export async function signUp(name, email, password, photo) {
     const no = await nextUserNo();
     const user = {
       id: userNoLabel(no), authUid: cred.user.uid, userNo: no, userNoLabel: userNoLabel(no),
-      name: name.trim(), email: norm, photo: photo || '',
-      income: 80000, personalSpends: [], lastGroupId: null,
+      name: name.trim(), email: norm, photo: photo || '', lastGroupId: null,
     };
-    // The Firestore document ID is the public label (U00001, …); authUid
-    // links it back to the Firebase Auth account.
+    const privateDoc = { income: 80000, personalSpends: [] };
     await setDoc(doc(db, USERS, user.id), user);
-    return { user };
+    await setDoc(userPrivateRef(user.id), privateDoc);
+    await setDoc(doc(db, USER_LOOKUPS, cred.user.uid), { userId: user.id });
+    return { user: { ...user, ...privateDoc } };
   } catch (e) {
     if (e.code === 'auth/email-already-in-use') return { error: 'That email is already signed up.' };
     if (e.code === 'auth/weak-password') return { error: 'Password must be at least 6 characters.' };
@@ -125,16 +139,43 @@ async function profileByAuthUid(fbUser) {
   if (profileInFlight.has(fbUser.uid)) return profileInFlight.get(fbUser.uid);
   const p = (async () => {
     const snap = await getDocs(query(collection(db, USERS), where('authUid', '==', fbUser.uid)));
-    if (!snap.empty) return snap.docs[0].data();
-    const no = await nextUserNo();
-    const user = {
-      id: userNoLabel(no), authUid: fbUser.uid, userNo: no, userNoLabel: userNoLabel(no),
-      name: fbUser.displayName || 'User',
-      email: fbUser.email || '', photo: '',
-      income: 80000, personalSpends: [], lastGroupId: null,
-    };
-    await setDoc(doc(db, USERS, user.id), user);
-    return user;
+    let publicDoc;
+    if (!snap.empty) {
+      publicDoc = snap.docs[0].data();
+    } else {
+      const legacySnap = await getDoc(doc(db, USERS, fbUser.uid));
+      if (legacySnap.exists()) {
+        publicDoc = legacySnap.data();
+      } else {
+        const no = await nextUserNo();
+        publicDoc = {
+          id: userNoLabel(no), authUid: fbUser.uid, userNo: no, userNoLabel: userNoLabel(no),
+          name: fbUser.displayName || 'User',
+          email: fbUser.email || '', photo: '', lastGroupId: null,
+        };
+        await setDoc(doc(db, USERS, publicDoc.id), publicDoc);
+        await setDoc(userPrivateRef(publicDoc.id), { income: 80000, personalSpends: [] });
+      }
+    }
+
+    const userId = publicDoc.id || fbUser.uid;
+    const publicRef = doc(db, USERS, userId);
+    const privateRef = userPrivateRef(userId);
+    const [pub, priv] = await Promise.all([getDoc(publicRef), getDoc(privateRef)]);
+    let currentPublicDoc = pub.exists() ? pub.data() : publicDoc;
+    let privateDoc = priv.exists() ? priv.data() : undefined;
+
+    if (Object.prototype.hasOwnProperty.call(currentPublicDoc, 'income')
+      || Object.prototype.hasOwnProperty.call(currentPublicDoc, 'personalSpends')) {
+      const split = rootToPrivate(currentPublicDoc);
+      await setDoc(privateRef, split.privateDoc, { merge: true });
+      await updateDoc(publicRef, { income: deleteField(), personalSpends: deleteField() });
+      currentPublicDoc = split.publicDoc;
+      privateDoc = split.privateDoc;
+    }
+
+    await setDoc(doc(db, USER_LOOKUPS, fbUser.uid), { userId });
+    return mergeUser(currentPublicDoc, privateDoc);
   })();
   profileInFlight.set(fbUser.uid, p);
   try {
@@ -145,9 +186,30 @@ async function profileByAuthUid(fbUser) {
 }
 
 export async function updateUser(userId, patch) {
-  await updateDoc(doc(db, USERS, userId), patch);
-  const snap = await getDoc(doc(db, USERS, userId));
-  return snap.data();
+  const { publicPatch, privatePatch } = splitUserPatch(patch);
+  // Never call updateDoc with an empty object — Firestore throws.
+  if (Object.keys(privatePatch).length) {
+    await setDoc(userPrivateRef(userId), privatePatch, { merge: true });
+  }
+  if (Object.keys(publicPatch).length) {
+    await updateDoc(doc(db, USERS, userId), publicPatch);
+  }
+  const [pub, priv] = await Promise.all([
+    getDoc(doc(db, USERS, userId)),
+    getDoc(userPrivateRef(userId)),
+  ]);
+  const merged = mergeUser(pub.exists() ? pub.data() : {}, priv.exists() ? priv.data() : undefined);
+  // loadUsersByIds skips ids already in the cache, so every write must refresh
+  // the cached public profile or name changes stay stale until reload.
+  userCache.set(userId, {
+    id: merged.id || userId,
+    name: merged.name,
+    email: merged.email,
+    photo: merged.photo,
+    userNoLabel: merged.userNoLabel,
+    lastGroupId: merged.lastGroupId ?? null,
+  });
+  return merged;
 }
 
 // ---------- groups ----------
@@ -174,9 +236,22 @@ export async function createGroup(user, { name, type, maxMembers }) {
     name: name.trim(), type: type || 'Other', maxMembers: max,
     inviteCode: makeCode(), createdBy: user.id,
     members: [{ userId: user.id, role: 'admin', moveIn: todayISO(), moveOut: null }],
+    activeMemberIds: [user.id],
+    formerMemberIds: [],
+    adminIds: [user.id],
     receipts: [], bills: [], settlements: [], daysHome: {},
   };
   await setDoc(doc(db, GROUPS, groupId), group);
+  try {
+    // The invite document is how non-members discover a house. A group nobody
+    // can discover is worse than no group, so roll back if this write fails.
+    await setDoc(doc(db, 'invites', group.inviteCode), {
+      groupId, name: group.name, type: group.type, maxMembers: group.maxMembers,
+    });
+  } catch {
+    await deleteDoc(doc(db, GROUPS, groupId)).catch(() => {});
+    return { error: 'Could not create the invite code. Try again.' };
+  }
   await updateUser(user.id, { lastGroupId: groupId });
   return { group };
 }
@@ -192,33 +267,53 @@ export async function getGroup(groupId) {
 }
 
 export async function groupsForUser(userId) {
-  // Fetch all groups and filter client-side: groups are few and the members
-  // array has no indexable per-user field in Firestore without array-contains
-  // on an exact match — array-contains works, but we also need moveOut state.
-  const snap = await getDocs(collection(db, GROUPS));
-  return snap.docs.map((d) => d.data()).filter((g) => g.members.some((m) => m.userId === userId));
-}
-
-export function isFull(group) {
-  return group.members.length >= group.maxMembers;
+  // array-contains on a single field needs no composite index.
+  const snap = await getDocs(query(
+    collection(db, GROUPS),
+    where('activeMemberIds', 'array-contains', userId)
+  ));
+  return snap.docs.map((d) => d.data());
 }
 
 export async function findGroupByCode(code) {
   const norm = (code || '').trim().toUpperCase();
   if (!norm) return null;
-  const snap = await getDocs(query(collection(db, GROUPS), where('inviteCode', '==', norm)));
-  return snap.empty ? null : snap.docs[0].data();
+  // Invites are readable by any signed-in user; the group itself is not.
+  const snap = await getDoc(doc(db, 'invites', norm));
+  return snap.exists() ? { ...snap.data(), code: norm } : null;
 }
 
 export async function joinByCode(user, code, moveIn) {
-  const group = await findGroupByCode(code);
-  if (!group) return { error: 'Invalid invite code.' };
-  if (group.members.some((m) => m.userId === user.id)) return { error: 'You are already in this group.' };
-  if (isFull(group)) return { error: `"${group.name}" is full (${group.maxMembers} members).` };
-  group.members.push({ userId: user.id, role: 'member', moveIn: moveIn || todayISO(), moveOut: null });
-  await saveGroup(group);
-  await updateUser(user.id, { lastGroupId: group.id });
-  return { group };
+  // Do not read the group here — the joiner is not a member yet and the rules
+  // deny the read. Everything the UI needs comes from the invite document.
+  const invite = await findGroupByCode(code);
+  if (!invite) return { error: 'Invalid invite code.' };
+  const groupId = invite.groupId;
+  try {
+    // Write blindly and let the rules decide (joinsNew: not active, never a
+    // former member, capacity, and only these two array fields changed).
+    await updateDoc(doc(db, GROUPS, groupId), {
+      activeMemberIds: arrayUnion(user.id),
+      members: arrayUnion({
+        userId: user.id,
+        role: 'member',
+        moveIn: moveIn || todayISO(),
+        moveOut: null,
+      }),
+    });
+  } catch (e) {
+    if (e.code === 'permission-denied') {
+      return {
+        error:
+          'Could not join. The house may be full, or you lived here before — ask an admin to move you back in.',
+      };
+    }
+    throw e;
+  }
+  await updateUser(user.id, { lastGroupId: groupId });
+  return {
+    group: { id: groupId, name: invite.name, type: invite.type, maxMembers: invite.maxMembers },
+  };
 }
 
 export async function addByEmail(actorId, groupId, email, moveIn) {
@@ -229,33 +324,51 @@ export async function addByEmail(actorId, groupId, email, moveIn) {
   const snap = await getDocs(query(collection(db, USERS), where('email', '==', norm)));
   if (snap.empty) return { error: 'No account with that email yet — share the invite code instead.' };
   const user = snap.docs[0].data();
-  if (group.members.some((m) => m.userId === user.id)) return { error: 'Already a member.' };
-  if (isFull(group)) return { error: `"${group.name}" is full (${group.maxMembers} members).` };
-  group.members.push({ userId: user.id, role: 'member', moveIn: moveIn || todayISO(), moveOut: null });
-  await saveGroup(group);
-  return { group };
+  const res = applyJoin(group, user, moveIn || todayISO());
+  if (res.error) return { error: res.error };
+  await saveGroup(res.group);
+  return { group: res.group };
 }
 
 export async function regenerateCode(actorId, groupId) {
   const group = await getGroup(groupId);
   if (!group) return { error: 'Group not found.' };
   if (!isAdmin(group, actorId)) return { error: 'Only admins can regenerate the code.' };
-  group.inviteCode = makeCode();
+  const oldCode = group.inviteCode;
+  const nextCode = makeCode();
+  // Create the new invite before the group points at it: if this fails, the
+  // old code keeps working instead of producing a code nobody can use.
+  try {
+    await setDoc(doc(db, 'invites', nextCode), {
+      groupId, name: group.name, type: group.type, maxMembers: group.maxMembers,
+    });
+  } catch {
+    return { error: 'Could not generate a new invite code. Try again.' };
+  }
+  group.inviteCode = nextCode;
   await saveGroup(group);
+  if (oldCode) await deleteDoc(doc(db, 'invites', oldCode)).catch(() => {});
   return { group };
 }
 
 export function isAdmin(group, userId) {
-  const m = group.members.find((x) => x.userId === userId);
-  return !!m && m.role === 'admin';
+  return adminIds(group).includes(userId);
 }
 
 export async function setRole(actorId, groupId, userId, role) {
   const group = await getGroup(groupId);
+  if (!group) return { error: 'Group not found.' };
   if (!isAdmin(group, actorId)) return { error: 'Only admins can change roles.' };
   const m = group.members.find((x) => x.userId === userId);
   if (!m) return { error: 'Member not found.' };
-  m.role = role;
+  const admins = adminIds(group);
+  if (role !== 'admin' && admins.length === 1 && admins.includes(userId)) {
+    return { error: 'There must be at least one admin.' };
+  }
+  group.members = group.members.map((x) => (x.userId === userId ? { ...x, role } : x));
+  group.adminIds = role === 'admin'
+    ? [...admins.filter((id) => id !== userId), userId]
+    : admins.filter((id) => id !== userId);
   await saveGroup(group);
   return { group };
 }
@@ -264,13 +377,12 @@ export async function setRole(actorId, groupId, userId, role) {
 // date, so shares in old bills/receipts stay intact and stay computable.
 export async function removeMember(actorId, groupId, userId) {
   const group = await getGroup(groupId);
+  if (!group) return { error: 'Group not found.' };
   if (!isAdmin(group, actorId)) return { error: 'Only admins can remove members.' };
-  const m = group.members.find((x) => x.userId === userId);
-  if (!m) return { error: 'Member not found.' };
-  if (m.moveOut) return { error: 'Already moved out.' };
-  m.moveOut = todayISO();
-  await saveGroup(group);
-  return { group };
+  const res = applyLeave(group, userId, todayISO());
+  if (res.error) return { error: res.error };
+  await saveGroup(res.group);
+  return { group: res.group };
 }
 
 export async function setMoveDates(groupId, userId, { moveIn, moveOut }) {
@@ -290,7 +402,8 @@ export async function updateGroup(actorId, groupId, patch) {
   if (patch.type !== undefined) group.type = patch.type;
   if (patch.maxMembers !== undefined) {
     const max = Math.min(12, Math.max(2, parseInt(patch.maxMembers) || 6));
-    if (max < group.members.length) return { error: `Max members cannot be below the current ${group.members.length} members.` };
+    const active = activeIds(group).length;
+    if (max < active) return { error: `Max members cannot be below the current ${active} active members.` };
     group.maxMembers = max;
   }
   await saveGroup(group);
@@ -299,8 +412,13 @@ export async function updateGroup(actorId, groupId, patch) {
 
 export async function deleteGroup(actorId, groupId) {
   const group = await getGroup(groupId);
+  if (!group) return { error: 'Group not found.' };
   if (!isAdmin(group, actorId)) return { error: 'Only admins can delete the group.' };
-  await deleteDoc(doc(db, GROUPS, groupId));
+  // Delete the invite and the group together so a failure cannot orphan one.
+  const batch = writeBatch(db);
+  if (group.inviteCode) batch.delete(doc(db, 'invites', group.inviteCode));
+  batch.delete(doc(db, GROUPS, groupId));
+  await batch.commit();
   return {};
 }
 
@@ -330,7 +448,7 @@ export function getDB() {
   // Synchronous shim: UI only uses getDB().users[id] for name/id lookup.
   return {
     users: Object.fromEntries(
-      [...userCache.entries()].map(([id, u]) => [id, { name: u.name, email: u.email, photo: u.photo, userNoLabel: u.userNoLabel, income: u.income, personalSpends: u.personalSpends || [] }])
+      [...userCache.entries()].map(([id, u]) => [id, { name: u.name, email: u.email, photo: u.photo, userNoLabel: u.userNoLabel }])
     ),
   };
 }
@@ -339,7 +457,14 @@ export async function loadUsersByIds(ids) {
   const missing = ids.filter((id) => !userCache.has(id));
   await Promise.all(missing.map(async (id) => {
     const snap = await getDoc(doc(db, USERS, id));
-    if (snap.exists()) userCache.set(id, snap.data());
-    else userCache.set(id, { id, name: 'Unknown', email: '' });
+    if (snap.exists()) {
+      // Public document only — income and personalSpends are private.
+      const u = snap.data();
+      userCache.set(id, {
+        id: u.id || id, name: u.name, email: u.email, photo: u.photo, userNoLabel: u.userNoLabel,
+      });
+    } else {
+      userCache.set(id, { id, name: 'Unknown', email: '' });
+    }
   }));
 }

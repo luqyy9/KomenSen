@@ -1,7 +1,7 @@
 import './globals.css';
 
 export const metadata = {
-  title: 'Housemate Hub',
+  title: 'KomenSen',
   description: 'Multi-group house bill-splitting and budget tracker',
 };
 

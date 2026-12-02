@@ -11,7 +11,7 @@ export default function Home({ me, group, groups, refresh, go, bal }) {
   const sum = myMoneySummary(me, groups, group); // safe-to-spend across ALL groups
   const myBal = bal[me.id] || 0;
 
-  const leave = () => {
+  const leave = async () => {
     if (myBal !== 0) {
       alert(myBal > 0
         ? 'The house still owes you RM' + (myBal / 100).toFixed(2) + '. Settle up before leaving.'
@@ -19,10 +19,12 @@ export default function Home({ me, group, groups, refresh, go, bal }) {
       return;
     }
     if (!confirm(`Leave "${group.name}"? Your past shares stay in old bills.`)) return;
-    const g = db.getGroup(group.id);
+    const res = await db.leaveGroup(me.id, group.id);
+    if (res.error) return;
+    const g = res.group;
     const m = g.members.find((x) => x.userId === me.id);
     m.moveOut = todayISO();
-    db.saveGroup(g);
+    await db.saveGroup(g);
     refresh();
   };
 

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import * as db from '../lib/db.js';
 import { balances, billsDueSoon } from '../lib/store.js';
 import { RM } from '../lib/money.js';
@@ -20,52 +20,67 @@ const TABS = [
   ['money', 'My Money'],
 ];
 
-// The whole UI re-renders from a version counter; every mutation bumps it.
-let notifyListeners = null;
-
 export default function Page() {
   const [version, setVersion] = useState(0);
   const [tab, setTab] = useState('home');
-  notifyListeners = () => setVersion((v) => v + 1);
+  const [me, setMe] = useState(undefined); // undefined = loading, null = logged out
+  const [groups, setGroups] = useState([]);
 
-  const me = db.currentUser();
-  if (!me) return <AuthScreen onAuthed={() => setVersion((v) => v + 1)} />;
+  const refresh = () => setVersion((v) => v + 1);
 
-  const groups = db.groupsForUser(me.id);
+  useEffect(() => db.watchUser((u) => { setMe(u); refresh(); }), []);
+
+  // Reload groups whenever auth state or version changes.
+  useEffect(() => {
+    if (!me) return;
+    let alive = true;
+    (async () => {
+      const g = await db.groupsForUser(me.id);
+      await db.loadUsersByIds(g.flatMap((gr) => gr.members.map((m) => m.userId)));
+      if (alive) setGroups(g);
+    })();
+    return () => { alive = false; };
+  }, [me, version]);
+
+  if (me === undefined) {
+    return <div className="app"><main className="view"><p className="muted">Loading…</p></main></div>;
+  }
+  if (!me) return <AuthScreen onAuthed={refresh} />;
+
   if (groups.length === 0) {
     return (
       <div className="app">
         <header className="topbar">
           <h1>Housemate Hub</h1>
-          <button className="btn ghost small" onClick={() => { db.logout(); setVersion((v) => v + 1); }}>Log out</button>
+          <button className="btn ghost small" onClick={() => { db.logout(); refresh(); }}>Log out</button>
         </header>
-        <main className="view"><GroupsScreen me={me} refresh={notifyListeners} embedded /></main>
+        <main className="view"><GroupsScreen me={me} refresh={refresh} embedded /></main>
       </div>
     );
   }
 
-  let group = db.getGroup(me.lastGroupId);
+  let group = groups.find((g) => g.id === me.lastGroupId);
   if (!group || !group.members.some((m) => m.userId === me.id)) {
     group = groups.find((g) => g.members.some((m) => m.userId === me.id && !m.moveOut)) || groups[0];
   }
 
-  const switchGroup = (gid) => {
-    db.updateUser(me.id, { lastGroupId: gid });
+  const switchGroup = async (gid) => {
+    await db.updateUser(me.id, { lastGroupId: gid });
     setTab('home');
-    setVersion((v) => v + 1);
+    refresh();
   };
 
   const bal = balances(group);
   const reminders = billsDueSoon(group);
 
-  const ctx = { me, group, groups, refresh: notifyListeners, switchGroup, go: setTab };
+  const ctx = { me, group, groups, refresh, switchGroup, go: setTab };
 
   return (
     <div className="app">
       <header className="topbar">
         <h1>Housemate Hub</h1>
         <div className="row btnrow" style={{ gap: 8 }}>
-          <button className="btn ghost small" onClick={() => { db.logout(); setVersion((v) => v + 1); }}>Log out</button>
+          <button className="btn ghost small" onClick={() => { db.logout(); refresh(); }}>Log out</button>
         </div>
       </header>
 
@@ -85,7 +100,7 @@ export default function Page() {
       ))}
 
       <main className="view">
-        {tab === 'groups' && <GroupsScreen me={me} refresh={notifyListeners} currentGroupId={group.id} onSwitch={switchGroup} />}
+        {tab === 'groups' && <GroupsScreen me={me} refresh={refresh} currentGroupId={group.id} onSwitch={switchGroup} />}
         {tab === 'home' && <Home {...ctx} bal={bal} />}
         {tab === 'receipt' && <ReceiptTab {...ctx} />}
         {tab === 'bills' && <BillsTab {...ctx} />}

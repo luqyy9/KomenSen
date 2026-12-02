@@ -14,12 +14,12 @@ export default function MoneyTab({ me, group, groups, refresh }) {
   const kwh = usageCompare(group, 'electricity');
   const water = usageCompare(group, 'water');
 
-  const addQuick = () => {
+  const addQuick = async () => {
     const sen = toSen(quickAmt);
     if (!sen) return;
-    const u = db.updateUser(me.id, {
+    await db.updateUser(me.id, {
       personalSpends: [
-        ...(db.getDB().users[me.id].personalSpends || []),
+        ...((db.getDB().users[me.id] || me).personalSpends || []),
         { id: db.uid('p_'), name: quickName || 'Cash spending', sen, date: todayISO(), category: 'variable' },
       ],
     });
@@ -27,7 +27,7 @@ export default function MoneyTab({ me, group, groups, refresh }) {
     refresh();
   };
 
-  const setIncome = (v) => { db.updateUser(me.id, { income: toSen(v) }); refresh(); };
+  const setIncome = async (v) => { await db.updateUser(me.id, { income: toSen(v) }); refresh(); };
 
   const bars = [
     { label: 'Income', sen: sum.income },
@@ -36,7 +36,7 @@ export default function MoneyTab({ me, group, groups, refresh }) {
     { label: 'Reserve', sen: sum.reserve },
   ];
   const maxBar = Math.max(...bars.map((b) => b.sen), 1);
-  const spends = (db.getDB().users[me.id].personalSpends || []);
+  const spends = ((db.getDB().users[me.id] || me).personalSpends || []);
 
   return (
     <div>

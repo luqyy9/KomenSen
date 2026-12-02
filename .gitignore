@@ -18,6 +18,12 @@ __pycache__
 *.pyc
 *.local
 
+# Test output
+test-results
+playwright-report
+blob-report
+coverage
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

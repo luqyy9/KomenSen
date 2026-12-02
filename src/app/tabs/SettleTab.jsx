@@ -12,15 +12,15 @@ export default function SettleTab({ me, group, refresh, bal }) {
   const getFlag = (from, to, field) =>
     group.settlements.find((s) => s.from === from && s.to === to)?.[field] || false;
 
-  const setFlag = (t, field) => {
-    const g = db.getGroup(group.id);
+  const setFlag = async (t, field) => {
+    const g = await db.getGroup(group.id);
     let rec = g.settlements.find((s) => s.from === t.from && s.to === t.to);
     if (!rec) {
       rec = { id: db.uid('s_'), from: t.from, to: t.to, amountSen: t.amountSen, paidByDebtor: false, confirmedByCreditor: false };
       g.settlements.push(rec);
     }
     rec[field] = true;
-    db.saveGroup(g);
+    await db.saveGroup(g);
     refresh();
   };
 

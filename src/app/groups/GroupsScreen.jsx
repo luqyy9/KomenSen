@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import * as db from '../../lib/db.js';
 import { myGroupBalance, GROUP_TYPES } from '../../lib/store.js';
 import { RM } from '../../lib/money.js';
@@ -23,20 +23,24 @@ export default function GroupsScreen({ me, refresh, embedded, currentGroupId, on
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteMoveIn, setInviteMoveIn] = useState('');
 
-  const fail = (res) => { if (res.error) { setError(res.error); return true; } return false; };
+  const fail = (res) => { if (res && res.error) { setError(res.error); return true; } return false; };
 
-  const myGroups = db.groupsForUser(me.id);
+  const [myGroups, setMyGroups] = useState([]);
+  const reload = () => {
+    db.groupsForUser(me.id).then((g) => setMyGroups(g));
+  };
+  useEffect(reload, [me]);
 
-  const doCreate = () => {
-    const res = db.createGroup(me, { name, type, maxMembers });
+  const doCreate = async () => {
+    const res = await db.createGroup(me, { name, type, maxMembers });
     if (fail(res)) return;
     setName(''); setType('Other'); setMaxMembers(6); setError('');
     setView('list');
     refresh();
   };
 
-  const doJoin = () => {
-    const res = db.joinByCode(me, code, moveIn || undefined);
+  const doJoin = async () => {
+    const res = await db.joinByCode(me, code, moveIn || undefined);
     if (fail(res)) return;
     setCode(''); setMoveIn(''); setError('');
     setView('list');
@@ -50,21 +54,34 @@ export default function GroupsScreen({ me, refresh, embedded, currentGroupId, on
   };
 
   // ---------- group detail (members, roles, invite, settings) ----------
-  const group = db.getGroup(detailId);
+  const [detailGroup, setDetailGroup] = useState(null);
+  useEffect(() => {
+    if (!detailId) { setDetailGroup(null); return; }
+    let alive = true;
+    db.getGroup(detailId).then((g) => { if (alive) setDetailGroup(g); });
+    return () => { alive = false; };
+  }, [detailId, myGroups]);
+
+  const group = detailGroup;
   if (view === 'detail' && group) {
     const isAdmin = db.isAdmin(group, me.id);
     const full = db.isFull(group);
 
-    const promote = (uid) => { fail(db.setRole(me.id, group.id, uid, 'admin')); refresh(); };
-    const demote = (uid) => { fail(db.setRole(me.id, group.id, uid, 'member')); refresh(); };
-    const remove = (uid) => { fail(db.removeMember(me.id, group.id, uid)); refresh(); };
-    const addEmail = () => {
-      const res = db.addByEmail(me.id, group.id, inviteEmail, inviteMoveIn || undefined);
-      if (fail(res)) return;
-      setInviteEmail(''); setInviteMoveIn(''); setError('');
+    const act = async (fn) => {
+      const res = await fn();
+      if (!fail(res)) reload();
       refresh();
     };
-    const regen = () => { fail(db.regenerateCode(me.id, group.id)); refresh(); };
+    const promote = (uid) => act(() => db.setRole(me.id, group.id, uid, 'admin'));
+    const demote = (uid) => act(() => db.setRole(me.id, group.id, uid, 'member'));
+    const remove = (uid) => act(() => db.removeMember(me.id, group.id, uid));
+    const addEmail = async () => {
+      const res = await db.addByEmail(me.id, group.id, inviteEmail, inviteMoveIn || undefined);
+      if (fail(res)) return;
+      setInviteEmail(''); setInviteMoveIn(''); setError('');
+      act(async () => res);
+    };
+    const regen = () => act(() => db.regenerateCode(me.id, group.id));
 
     return (
       <div>
@@ -115,8 +132,7 @@ export default function GroupsScreen({ me, refresh, embedded, currentGroupId, on
           );
         })}
 
-        {isAdmin && <GroupSettings group={group} me={me} fail={fail} refresh={refresh} onDeleted={() => { setDetailId(null); setView('list'); refresh(); }} />}
-      </div>
+        {isAdmin && <GroupSettings group={group} me={me} fail={fail} refresh={refresh} onDeleted={() => { setDetailId(null); setView('list'); refresh(); }} />}      </div>
     );
   }
 
@@ -199,14 +215,14 @@ function GroupSettings({ group, me, fail, refresh, onDeleted }) {
   const [type, setType] = useState(group.type);
   const [max, setMax] = useState(group.maxMembers);
 
-  const save = () => {
-    const res = db.updateGroup(me.id, group.id, { name, type, maxMembers: max });
+  const save = async () => {
+    const res = await db.updateGroup(me.id, group.id, { name, type, maxMembers: max });
     if (fail(res)) return;
     refresh();
   };
-  const del = () => {
+  const del = async () => {
     if (!confirm(`Delete "${group.name}" and all its data? This cannot be undone.`)) return;
-    fail(db.deleteGroup(me.id, group.id));
+    fail(await db.deleteGroup(me.id, group.id));
     onDeleted();
   };
 

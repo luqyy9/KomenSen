@@ -104,8 +104,8 @@ export default function BillsTab({ me, group, refresh }) {
         : [...(d.acMembers || []), m],
     }));
 
-  const post = () => {
-    const g = db.getGroup(group.id);
+  const post = async () => {
+    const g = await db.getGroup(group.id);
     const b = { ...draft, totalSen: total, posted: true, shares };
     g.bills.push(b);
     if ((b.type === 'wifi' || b.type === 'rent') && b.repeatsMonthly) {
@@ -118,7 +118,7 @@ export default function BillsTab({ me, group, refresh }) {
         dueDate: next.toISOString().slice(0, 10),
       });
     }
-    db.saveGroup(g);
+    await db.saveGroup(g);
     setDraft(null);
     refresh();
   };
@@ -216,13 +216,13 @@ export default function BillsTab({ me, group, refresh }) {
               <span>{userName(m)}</span>
               <input type="number" min="0" className="narrow"
                 value={daysHome[m] || 0}
-                onChange={(e) => {
+                onChange={async (e) => {
                   const v = Math.max(0, parseInt(e.target.value) || 0);
                   setDraft((d) => d); // keep draft in sync visually
-                  const g = db.getGroup(group.id);
+                  const g = await db.getGroup(group.id);
                   g.daysHome = g.daysHome || {};
                   g.daysHome[m] = v;
-                  db.saveGroup(g);
+                  await db.saveGroup(g);
                   f('__daysTick', Date.now());
                 }} />
             </div>

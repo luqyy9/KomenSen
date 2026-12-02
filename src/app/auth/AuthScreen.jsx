@@ -11,10 +11,10 @@ export default function AuthScreen({ onAuthed }) {
   const [photo, setPhoto] = useState('');
   const [error, setError] = useState('');
 
-  const submit = (e) => {
+  const submit = async (e) => {
     e.preventDefault();
     setError('');
-    const res = mode === 'login' ? db.login(email, password) : db.signUp(name, email, password, photo);
+    const res = mode === 'login' ? await db.login(email, password) : await db.signUp(name, email, password, photo);
     if (res.error) { setError(res.error); return; }
     onAuthed();
   };
@@ -52,7 +52,7 @@ export default function AuthScreen({ onAuthed }) {
         <button className="btn ghost" onClick={() => { setMode(mode === 'login' ? 'signup' : 'login'); setError(''); }}>
           {mode === 'login' ? 'New here? Sign up' : 'Already have an account? Log in'}
         </button>
-        <p className="muted small">Accounts are stored on this device only (localStorage) for this prototype.</p>
+        <p className="muted small">Accounts are synced to Firebase so you can log in from any device.</p>
       </main>
     </div>
   );

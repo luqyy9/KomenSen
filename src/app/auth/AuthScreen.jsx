@@ -42,8 +42,8 @@ export default function AuthScreen({ onAuthed }) {
               <input type="file" accept="image/*" onChange={pickPhoto} />
             </>
           )}
-          <label>Email</label>
-          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
+          <label htmlFor="email">Email</label>
+          <input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
           <label>Password</label>
           <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" />
           {error && <div className="error">{error}</div>}

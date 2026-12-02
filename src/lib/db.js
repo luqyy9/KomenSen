@@ -28,12 +28,13 @@ import {
 import { auth, db } from './firebase.js';
 import { activeIds, adminIds, applyJoin, applyLeave } from './membership.js';
 import { splitUserPatch, mergeUser, rootToPrivate } from './users.js';
+import { mergeConcurrentGroup } from './group-concurrency.js';
 
 const USERS = 'users';
 const GROUPS = 'groups';
-const COUNTERS = 'counters';
 const PRIVATE_DOC = 'profile';
 const USER_LOOKUPS = 'userLookups';
+const groupSnapshots = new WeakMap();
 
 export function uid(prefix = '') {
   return prefix + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
@@ -69,20 +70,9 @@ export async function logout() {
   await signOut(auth);
 }
 
-// Atomically reserve the next number (1, 2, 3, …) from a counter doc so
-// concurrent signups / group creations can never receive the same number.
-async function nextCounter(counterId) {
-  const ref = doc(db, COUNTERS, counterId);
-  return runTransaction(db, async (tx) => {
-    const snap = await tx.get(ref);
-    const n = (snap.exists() ? snap.data().value : 0) + 1;
-    tx.set(ref, { value: n });
-    return n;
-  });
+function newEntityId(prefix, collectionName) {
+  return prefix + doc(collection(db, collectionName)).id;
 }
-
-const nextUserNo = () => nextCounter('userNo');
-const nextGroupNo = () => nextCounter('groupNo');
 
 export function userNoLabel(n) {
   return 'U' + String(n).padStart(5, '0');
@@ -102,16 +92,8 @@ export async function signUp(name, email, password, photo) {
   try {
     const cred = await createUserWithEmailAndPassword(auth, norm, password);
     await updateProfile(cred.user, { displayName: name.trim() });
-    const no = await nextUserNo();
-    const user = {
-      id: userNoLabel(no), authUid: cred.user.uid, userNo: no, userNoLabel: userNoLabel(no),
-      name: name.trim(), email: norm, photo: photo || '', lastGroupId: null,
-    };
-    const privateDoc = { income: 80000, personalSpends: [] };
-    await setDoc(doc(db, USERS, user.id), user);
-    await setDoc(userPrivateRef(user.id), privateDoc);
-    await setDoc(doc(db, USER_LOOKUPS, cred.user.uid), { userId: user.id });
-    return { user: { ...user, ...privateDoc } };
+    const user = await profileByAuthUid(cred.user, { name: name.trim(), email: norm, photo: photo || '' });
+    return { user };
   } catch (e) {
     if (e.code === 'auth/email-already-in-use') return { error: 'That email is already signed up.' };
     if (e.code === 'auth/weak-password') return { error: 'Password must be at least 6 characters.' };
@@ -129,40 +111,74 @@ export async function login(email, password) {
   }
 }
 
-// Profiles are keyed by their public label (U00001…), so find the profile doc
-// by its authUid field. Creates the profile if it is missing. The in-flight
-// map prevents the auth listener and the login call from double-creating a
-// profile for the same account in the same session.
+// Find the profile doc by its authUid mapping. Creates the profile if it is
+// missing. The in-flight map prevents the auth listener and login from
+// double-creating a profile for the same account in the same session.
 const profileInFlight = new Map();
 
-async function profileByAuthUid(fbUser) {
-  if (profileInFlight.has(fbUser.uid)) return profileInFlight.get(fbUser.uid);
+async function profileByAuthUid(fbUser, profile = {}) {
+  if (profileInFlight.has(fbUser.uid)) {
+    const inFlight = profileInFlight.get(fbUser.uid);
+    return Object.keys(profile).length
+      ? inFlight.then((user) => updateUser(user.id, profile))
+      : inFlight;
+  }
   const p = (async () => {
-    const snap = await getDocs(query(collection(db, USERS), where('authUid', '==', fbUser.uid)));
-    let publicDoc;
-    if (!snap.empty) {
-      publicDoc = snap.docs[0].data();
-    } else {
-      const legacySnap = await getDoc(doc(db, USERS, fbUser.uid));
-      if (legacySnap.exists()) {
-        publicDoc = legacySnap.data();
+    const lookupRef = doc(db, USER_LOOKUPS, fbUser.uid);
+    const lookupBeforeTransaction = await getDoc(lookupRef);
+    let existingUserId = null;
+    if (!lookupBeforeTransaction.exists()) {
+      const matchingProfiles = await getDocs(
+        query(collection(db, USERS), where('authUid', '==', fbUser.uid))
+      );
+      if (!matchingProfiles.empty) {
+        existingUserId = matchingProfiles.docs[0].id;
       } else {
-        const no = await nextUserNo();
-        publicDoc = {
-          id: userNoLabel(no), authUid: fbUser.uid, userNo: no, userNoLabel: userNoLabel(no),
-          name: fbUser.displayName || 'User',
-          email: fbUser.email || '', photo: '', lastGroupId: null,
-        };
-        await setDoc(doc(db, USERS, publicDoc.id), publicDoc);
-        await setDoc(userPrivateRef(publicDoc.id), { income: 80000, personalSpends: [] });
+        const legacyProfile = await getDoc(doc(db, USERS, fbUser.uid));
+        if (legacyProfile.exists()) existingUserId = legacyProfile.id;
       }
     }
 
-    const userId = publicDoc.id || fbUser.uid;
+    const userId = await runTransaction(db, async (tx) => {
+      const lookupSnap = await tx.get(lookupRef);
+      const mappedUserId = lookupSnap.exists() ? lookupSnap.data().userId : null;
+      if (mappedUserId) {
+        const mappedRef = doc(db, USERS, mappedUserId);
+        const mappedProfile = await tx.get(mappedRef);
+        if (mappedProfile.exists()) {
+          if (Object.keys(profile).length) tx.update(mappedRef, profile);
+          return mappedUserId;
+        }
+      }
+
+      const candidateRef = existingUserId ? doc(db, USERS, existingUserId) : null;
+      const candidateProfile = candidateRef ? await tx.get(candidateRef) : null;
+      let existingProfile = candidateProfile?.exists() ? candidateProfile.data() : null;
+
+      const reservedUserId = existingProfile ? existingUserId : mappedUserId || newEntityId('U', USERS);
+      if (!existingProfile) {
+        existingProfile = {
+          id: reservedUserId,
+          authUid: fbUser.uid,
+          userNoLabel: reservedUserId,
+          name: profile.name || fbUser.displayName || 'User',
+          email: profile.email || fbUser.email || '',
+          photo: profile.photo || '',
+          lastGroupId: null,
+        };
+        tx.set(doc(db, USERS, reservedUserId), existingProfile);
+        tx.set(userPrivateRef(reservedUserId), { income: 80000, personalSpends: [] });
+      } else if (Object.keys(profile).length) {
+        tx.update(candidateRef, profile);
+      }
+      if (!lookupSnap.exists()) tx.set(lookupRef, { userId: reservedUserId });
+      return reservedUserId;
+    });
+
     const publicRef = doc(db, USERS, userId);
     const privateRef = userPrivateRef(userId);
     const [pub, priv] = await Promise.all([getDoc(publicRef), getDoc(privateRef)]);
-    let currentPublicDoc = pub.exists() ? pub.data() : publicDoc;
+    let currentPublicDoc = pub.exists() ? pub.data() : {};
     let privateDoc = priv.exists() ? priv.data() : undefined;
 
     if (Object.prototype.hasOwnProperty.call(currentPublicDoc, 'income')
@@ -174,7 +190,6 @@ async function profileByAuthUid(fbUser) {
       privateDoc = split.privateDoc;
     }
 
-    await setDoc(doc(db, USER_LOOKUPS, fbUser.uid), { userId });
     return mergeUser(currentPublicDoc, privateDoc);
   })();
   profileInFlight.set(fbUser.uid, p);
@@ -229,10 +244,9 @@ function todayISO() {
 export async function createGroup(user, { name, type, maxMembers }) {
   if (!name.trim()) return { error: 'Group name is required.' };
   const max = Math.min(12, Math.max(2, parseInt(maxMembers) || 6));
-  const no = await nextGroupNo();
-  const groupId = groupNoLabel(no);
+  const groupId = newEntityId('G', GROUPS);
   const group = {
-    id: groupId, groupNo: no, groupNoLabel: groupId,
+    id: groupId, groupNoLabel: groupId,
     name: name.trim(), type: type || 'Other', maxMembers: max,
     inviteCode: makeCode(), createdBy: user.id,
     members: [{ userId: user.id, role: 'admin', moveIn: todayISO(), moveOut: null }],
@@ -256,14 +270,25 @@ export async function createGroup(user, { name, type, maxMembers }) {
   return { group };
 }
 
-export async function saveGroup(group) {
-  await setDoc(doc(db, GROUPS, group.id), group);
+export async function saveGroup(group, originalGroup) {
+  const original = originalGroup || groupSnapshots.get(group) || {};
+  const ref = doc(db, GROUPS, group.id);
+  let savedGroup;
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    savedGroup = mergeConcurrentGroup(snap.exists() ? snap.data() : {}, original, group);
+    tx.set(ref, savedGroup);
+  });
+  groupSnapshots.set(group, JSON.parse(JSON.stringify(savedGroup)));
 }
 
 export async function getGroup(groupId) {
   if (!groupId) return null;
   const snap = await getDoc(doc(db, GROUPS, groupId));
-  return snap.exists() ? snap.data() : null;
+  if (!snap.exists()) return null;
+  const group = snap.data();
+  groupSnapshots.set(group, JSON.parse(JSON.stringify(group)));
+  return group;
 }
 
 export async function groupsForUser(userId) {
@@ -326,7 +351,7 @@ export async function addByEmail(actorId, groupId, email, moveIn) {
   const user = snap.docs[0].data();
   const res = applyJoin(group, user, moveIn || todayISO());
   if (res.error) return { error: res.error };
-  await saveGroup(res.group);
+  await saveGroup(res.group, groupSnapshots.get(group));
   return { group: res.group };
 }
 
@@ -381,7 +406,7 @@ export async function removeMember(actorId, groupId, userId) {
   if (!isAdmin(group, actorId)) return { error: 'Only admins can remove members.' };
   const res = applyLeave(group, userId, todayISO());
   if (res.error) return { error: res.error };
-  await saveGroup(res.group);
+  await saveGroup(res.group, groupSnapshots.get(group));
   return { group: res.group };
 }
 

@@ -8,7 +8,7 @@ import { computeReceiptSharesFor, receiptTotal, activeMembers } from '../../lib/
 function newReceipt(group, me) {
   // Simulated OCR output
   return {
-    id: 'r' + Date.now(),
+    id: db.uid('r'),
     merchant: 'GrabFood - Nasi Kandar Pulau',
     paidBy: me.id,
     date: new Date().toISOString().slice(0, 10),

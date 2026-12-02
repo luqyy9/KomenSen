@@ -9,7 +9,7 @@ function newBill(group, me, type) {
   const today = todayISO();
   const active = activeMembers(group);
   const base = {
-    id: 'b' + Date.now(),
+    id: db.uid('b'),
     type,
     paidBy: me.id,
     posted: false,
@@ -113,7 +113,7 @@ export default function BillsTab({ me, group, refresh }) {
       next.setMonth(next.getMonth() + 1);
       next.setDate(1);
       g.bills.push({
-        ...b, id: 'b' + Math.random().toString(36).slice(2, 8), posted: false,
+        ...b, id: db.uid('b'), posted: false,
         date: next.toISOString().slice(0, 10),
         dueDate: next.toISOString().slice(0, 10),
       });

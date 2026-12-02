@@ -24,7 +24,7 @@ export default function Home({ me, group, groups, refresh, go, bal }) {
     if (res.error) return;
     const left = applyLeave(res.group, me.id, todayISO());
     if (left.error) { alert(left.error); return; }
-    await db.saveGroup(left.group);
+    await db.saveGroup(left.group, res.group);
     refresh();
   };
 

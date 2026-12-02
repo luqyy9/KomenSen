@@ -68,7 +68,9 @@ vi.mock('firebase/firestore', () => {
   };
 });
 
-import { watchUser } from './db.js';
+import { createUserWithEmailAndPassword } from 'firebase/auth';
+import { getDoc } from 'firebase/firestore';
+import { signUp, watchUser } from './db.js';
 
 describe('profile provisioning', () => {
   beforeEach(() => {
@@ -92,5 +94,22 @@ describe('profile provisioning', () => {
       'userLookups/auth-1',
     ]);
     expect(firestoreState.docs.get('userLookups/auth-1')).toEqual({ userId: 'Ugenerated-id' });
+  });
+});
+
+describe('account error messages', () => {
+  it('explains a Firestore permission denial instead of echoing the raw error', async () => {
+    createUserWithEmailAndPassword.mockResolvedValueOnce({
+      user: { uid: 'auth-perm', displayName: null, email: 'perm@example.com' },
+    });
+    getDoc.mockRejectedValueOnce(Object.assign(
+      new Error('Missing or insufficient permissions.'),
+      { code: 'permission-denied' }
+    ));
+
+    const result = await signUp('Aina', 'perm@example.com', 'secret', '');
+
+    expect(result.error).toMatch(/permissions/i);
+    expect(result.error).not.toMatch(/Missing or insufficient/);
   });
 });

@@ -3,6 +3,8 @@
 import React, { useState } from 'react';
 import * as db from '../../lib/db.js';
 
+const MAX_PHOTO_BYTES = 150 * 1024;
+
 export default function AuthScreen({ onAuthed }) {
   const [mode, setMode] = useState('login');
   const [name, setName] = useState('');
@@ -22,8 +24,15 @@ export default function AuthScreen({ onAuthed }) {
   const pickPhoto = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > MAX_PHOTO_BYTES) {
+      setError('Photo must be 150 KB or smaller.');
+      return;
+    }
     const reader = new FileReader();
-    reader.onload = () => setPhoto(String(reader.result).slice(0, 200000));
+    reader.onload = () => {
+      setPhoto(String(reader.result));
+      setError('');
+    };
     reader.readAsDataURL(file);
   };
 

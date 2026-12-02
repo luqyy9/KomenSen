@@ -14,6 +14,12 @@ service cloud.firestore {
           || (exists(/databases/$(database)/documents/users/$(userId))
             && get(/databases/$(database)/documents/users/$(userId)).data.authUid == request.auth.uid));
     }
+    function ownsUserProfileAfter(userId) {
+      let profilePath = /databases/$(database)/documents/users/$(userId);
+      return isSignedIn()
+        && existsAfter(profilePath)
+        && getAfter(profilePath).data.authUid == request.auth.uid;
+    }
     function canRead() {
       return isSignedIn() && currentUserId() in resource.data.activeMemberIds;
     }
@@ -57,13 +63,13 @@ service cloud.firestore {
     match /userLookups/{uid} {
       allow get: if isSignedIn() && request.auth.uid == uid;
       allow list: if false;
-      allow create, update: if isSignedIn()
+      allow create: if isSignedIn()
         && request.auth.uid == uid
         && request.resource.data.keys().hasOnly(['userId'])
         && request.resource.data.userId is string
         && (request.resource.data.userId == uid
-          || get(/databases/$(database)/documents/users/$(request.resource.data.userId)).data.authUid == uid);
-      allow delete: if false;
+          || ownsUserProfileAfter(request.resource.data.userId));
+      allow update, delete: if false;
     }
 
     match /users/{uid} {
@@ -80,19 +86,9 @@ service cloud.firestore {
       allow delete: if false;
 
       match /private/{docId} {
-        allow read, write: if ownsUserProfile(uid);
+        allow read, update, delete: if ownsUserProfile(uid);
+        allow create: if ownsUserProfile(uid) || ownsUserProfileAfter(uid);
       }
-    }
-
-    match /counters/{counterId} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn()
-        && request.resource.data.keys().hasOnly(['value'])
-        && request.resource.data.value == 1;
-      allow update: if isSignedIn()
-        && request.resource.data.keys().hasOnly(['value'])
-        && request.resource.data.value == resource.data.value + 1;
-      allow delete: if false;
     }
 
     match /groups/{groupId} {

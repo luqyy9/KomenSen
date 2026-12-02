@@ -2,39 +2,41 @@
 
 import React from 'react';
 import { RM } from '../../lib/money.js';
-import { computeSettlements, MEMBERS, ME } from '../../lib/store.js';
+import * as db from '../../lib/db.js';
+import { computeSettlements } from '../../lib/store.js';
 
-export default function SettleTab({ state, update, bal }) {
-  // Transfers are always derived from current balances — never stored,
-  // so the list can never drift out of sync with what people owe.
+export default function SettleTab({ me, group, refresh, bal }) {
   const transfers = computeSettlements(bal);
+  const userName = (id) => (db.getDB().users[id] || { name: '?' }).name + (id === me.id ? ' (me)' : '');
 
   const getFlag = (from, to, field) =>
-    state.settlements.find((s) => s.from === from && s.to === to)?.[field] || false;
+    group.settlements.find((s) => s.from === from && s.to === to)?.[field] || false;
 
-  const setFlag = (t, field) =>
-    update((st) => {
-      let rec = st.settlements.find((s) => s.from === t.from && s.to === t.to);
-      if (!rec) {
-        rec = { id: 's' + Math.random().toString(36).slice(2, 8), from: t.from, to: t.to, amountSen: t.amountSen, paidByDebtor: false, confirmedByCreditor: false };
-        st.settlements.push(rec);
-      }
-      rec[field] = true;
-    });
+  const setFlag = async (t, field) => {
+    const g = await db.getGroup(group.id);
+    let rec = g.settlements.find((s) => s.from === t.from && s.to === t.to);
+    if (!rec) {
+      rec = { id: db.uid('s_'), from: t.from, to: t.to, amountSen: t.amountSen, paidByDebtor: false, confirmedByCreditor: false };
+      g.settlements.push(rec);
+    }
+    rec[field] = true;
+    await db.saveGroup(g);
+    refresh();
+  };
 
-  const anySettled = state.settlements.filter((s) => s.paidByDebtor && s.confirmedByCreditor).length;
+  const anySettled = group.settlements.filter((s) => s.paidByDebtor && s.confirmedByCreditor).length;
 
   return (
     <div>
       <h2>Settle</h2>
-      <p className="muted small">All receipts and bills are netted into one balance per person. The largest debtor pays the largest creditor to minimise transfers. No real payments are processed.</p>
+      <p className="muted small">All receipts and bills in {group.name} are netted into one balance per person. The largest debtor pays the largest creditor to minimise transfers. No real payments are processed.</p>
 
       <h3>Balances</h3>
       <div className="card">
-        {MEMBERS.map((m) => (
-          <div key={m} className="row">
-            <span>{m === state.me ? m + ' (me)' : m}</span>
-            <strong className={bal[m] > 0 ? 'pos' : bal[m] < 0 ? 'neg' : ''}>{RM(bal[m])}</strong>
+        {group.members.map((m) => (
+          <div key={m.userId} className="row">
+            <span>{userName(m.userId)}</span>
+            <strong className={bal[m.userId] > 0 ? 'pos' : bal[m.userId] < 0 ? 'neg' : ''}>{RM(bal[m.userId])}</strong>
           </div>
         ))}
       </div>
@@ -47,19 +49,19 @@ export default function SettleTab({ state, update, bal }) {
         return (
           <div key={t.from + '>' + t.to} className="card">
             <div className="row">
-              <strong>{t.from} → {t.to}</strong>
+              <strong>{userName(t.from)} → {userName(t.to)}</strong>
               <strong>{RM(t.amountSen)}</strong>
             </div>
             <div className="row btnrow">
               <button className={'btn pick' + (paid ? ' selected' : '')}
                 onClick={() => setFlag(t, 'paidByDebtor')}
                 disabled={paid}>
-                {t.from === ME ? 'Mark paid' : `${t.from} taps "Mark paid"`}
+                {t.from === me.id ? 'Mark paid' : `${userName(t.from)} taps "Mark paid"`}
               </button>
               <button className={'btn pick' + (confirmed ? ' selected' : '')}
                 onClick={() => setFlag(t, 'confirmedByCreditor')}
                 disabled={!paid || confirmed}>
-                {t.to === ME ? 'Confirm' : `${t.to} taps "Confirm"`}
+                {t.to === me.id ? 'Confirm' : `${userName(t.to)} taps "Confirm"`}
               </button>
             </div>
             {paid && confirmed && <p className="pos small">✅ Settled</p>}

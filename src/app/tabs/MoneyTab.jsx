@@ -2,25 +2,32 @@
 
 import React, { useState } from 'react';
 import { RM, toSen, todayISO } from '../../lib/money.js';
-import { myMoneySummary, usageCompare, MEMBERS } from '../../lib/store.js';
+import * as db from '../../lib/db.js';
+import { myMoneySummary, usageCompare } from '../../lib/store.js';
 
-export default function MoneyTab({ state, update }) {
-  const sum = myMoneySummary(state);
+export default function MoneyTab({ me, group, groups, refresh }) {
+  const [filter, setFilter] = useState('all'); // 'all' | groupId
+  const scoped = filter === 'all' ? groups : groups.filter((g) => g.id === filter);
+  const sum = myMoneySummary(me, scoped, group);
   const [quickName, setQuickName] = useState('');
   const [quickAmt, setQuickAmt] = useState('');
-  const kwh = usageCompare(state, 'electricity');
-  const water = usageCompare(state, 'water');
+  const kwh = usageCompare(group, 'electricity');
+  const water = usageCompare(group, 'water');
 
-  const addQuick = () => {
+  const addQuick = async () => {
     const sen = toSen(quickAmt);
     if (!sen) return;
-    update((s) => {
-      s.personalSpends.push({ id: 'p' + Math.random().toString(36).slice(2, 8), name: quickName || 'Cash spending', sen, date: todayISO(), category: 'variable' });
+    await db.updateUser(me.id, {
+      personalSpends: [
+        ...(me.personalSpends || []),
+        { id: db.uid('p_'), name: quickName || 'Cash spending', sen, date: todayISO(), category: 'variable' },
+      ],
     });
     setQuickName(''); setQuickAmt('');
+    refresh();
   };
 
-  const setIncome = (v) => update((s) => { s.income = toSen(v); });
+  const setIncome = async (v) => { await db.updateUser(me.id, { income: toSen(v) }); refresh(); };
 
   const bars = [
     { label: 'Income', sen: sum.income },
@@ -29,23 +36,34 @@ export default function MoneyTab({ state, update }) {
     { label: 'Reserve', sen: sum.reserve },
   ];
   const maxBar = Math.max(...bars.map((b) => b.sen), 1);
+  const spends = me.personalSpends || [];
 
   return (
     <div>
       <h2>My Money</h2>
 
       <div className="card">
+        <label className="inline">Show</label>
+        <div className="row btnrow">
+          <button className={'btn pick' + (filter === 'all' ? ' selected' : '')} onClick={() => setFilter('all')}>All groups</button>
+          {groups.map((g) => (
+            <button key={g.id} className={'btn pick' + (filter === g.id ? ' selected' : '')} onClick={() => setFilter(g.id)}>{g.name}</button>
+          ))}
+        </div>
+      </div>
+
+      <div className="card">
         <div className="row"><span>Monthly allowance / part-time income (RM)</span></div>
         <div className="row">
-          <input type="number" step="0.01" className="narrow" value={(state.income / 100).toFixed(2)}
-            onChange={(e) => setIncome(e.target.value)} />
+          <input type="number" step="0.01" className="narrow" defaultValue={(me.income / 100).toFixed(2)}
+            onBlur={(e) => setIncome(e.target.value)} key={me.income} />
         </div>
       </div>
 
       <h3>Totals</h3>
       <div className="card">
         <div className="row"><span>Income</span><strong>{RM(sum.income)}</strong></div>
-        <div className="row"><span>Utilities &amp; fixed bills (my shares)</span><span>{RM(sum.myShares)}</span></div>
+        <div className="row"><span>My shares ({filter === 'all' ? 'all groups' : (groups.find((g) => g.id === filter) || {}).name || ''})</span><span>{RM(sum.myShares)}</span></div>
         <div className="row"><span>Variable living costs (my spending)</span><span>{RM(sum.mySpends)}</span></div>
         <div className="row"><span>Unrepaid (I paid for others)</span><span>{RM(sum.unrepaid)}</span></div>
         <div className="row"><span>Utility reserve</span><span>{RM(sum.reserve)}</span></div>
@@ -63,7 +81,7 @@ export default function MoneyTab({ state, update }) {
         <div className="row"><span>Daily spending rate</span><strong>{RM(Math.round(sum.mySpends / Math.max(1, sum.daysLeft)))} / day</strong></div>
       </div>
 
-      <h3>Safe to spend</h3>
+      <h3>Safe to spend (across all my groups)</h3>
       <div className="card highlight">
         <div className="row">
           <span>(income − shares − spending − unrepaid − reserve) ÷ {sum.daysLeft} days left</span>
@@ -78,12 +96,12 @@ export default function MoneyTab({ state, update }) {
           <input type="number" step="0.01" placeholder="RM" value={quickAmt} onChange={(e) => setQuickAmt(e.target.value)} className="narrow" />
         </div>
         <button className="btn big" onClick={addQuick}>+ Add</button>
-        {state.personalSpends.map((p) => (
+        {spends.map((p) => (
           <div key={p.id} className="row small"><span>{p.name} ({p.date})</span><span>{RM(p.sen)}</span></div>
         ))}
       </div>
 
-      <h3>Usage vs previous bill</h3>
+      <h3>Usage vs previous bill ({group.name})</h3>
       <div className="card">
         {!kwh && <p className="muted small">Electricity: need 2 posted bills to compare.</p>}
         {kwh && (

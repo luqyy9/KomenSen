@@ -97,6 +97,12 @@ export async function signUp(name, email, password, photo) {
   } catch (e) {
     if (e.code === 'auth/email-already-in-use') return { error: 'That email is already signed up.' };
     if (e.code === 'auth/weak-password') return { error: 'Password must be at least 6 characters.' };
+    if (e.code === 'permission-denied') {
+      return {
+        error:
+          'Your account was created, but your profile could not be saved (database permissions). Log in again once the app owner has deployed the Firestore rules.',
+      };
+    }
     return { error: e.message };
   }
 }
@@ -107,6 +113,12 @@ export async function login(email, password) {
     const profile = await profileByAuthUid(cred.user);
     return { user: profile };
   } catch (e) {
+    if (e.code === 'permission-denied') {
+      return {
+        error:
+          'Signed in, but your profile could not be loaded (database permissions). If this is your app, deploy the Firestore rules.',
+      };
+    }
     return { error: 'Wrong email or password.' };
   }
 }

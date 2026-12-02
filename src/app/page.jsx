@@ -35,9 +35,15 @@ export default function Page() {
     if (!me) return;
     let alive = true;
     (async () => {
-      const g = await db.groupsForUser(me.id);
-      await db.loadUsersByIds(g.flatMap((gr) => gr.members.map((m) => m.userId)));
-      if (alive) setGroups(g);
+      try {
+        const g = await db.groupsForUser(me.id);
+        await db.loadUsersByIds(g.flatMap((gr) => gr.members.map((m) => m.userId)));
+        if (alive) setGroups(g);
+      } catch (err) {
+        // A query still in flight when the session ends is expected to be
+        // denied; only surface failures that happen while the page is live.
+        if (alive) console.error('Could not load groups', err);
+      }
     })();
     return () => { alive = false; };
   }, [me, version]);
@@ -52,7 +58,7 @@ export default function Page() {
       <div className="app">
         <header className="topbar">
           <h1>KomenSen</h1>
-          <button className="btn ghost small" onClick={() => { db.logout(); refresh(); }}>Log out</button>
+          <button className="btn ghost small" onClick={async () => { await db.logout(); refresh(); }}>Log out</button>
         </header>
         <main className="view"><GroupsScreen me={me} refresh={refresh} embedded /></main>
       </div>
@@ -80,7 +86,7 @@ export default function Page() {
       <header className="topbar">
         <h1>KomenSen</h1>
         <div className="row btnrow" style={{ gap: 8 }}>
-          <button className="btn ghost small" onClick={() => { db.logout(); refresh(); }}>Log out</button>
+          <button className="btn ghost small" onClick={async () => { await db.logout(); refresh(); }}>Log out</button>
         </div>
       </header>
 

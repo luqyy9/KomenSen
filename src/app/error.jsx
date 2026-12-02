@@ -8,7 +8,7 @@ export default function Error({ error, reset, retry }) {
   return (
     <div className="app">
       <header className="topbar">
-        <h1>Housemate Hub</h1>
+        <h1>KomenSen</h1>
       </header>
       <main className="view">
         <div className="card">

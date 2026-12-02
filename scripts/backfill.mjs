@@ -117,11 +117,19 @@ async function main() {
   });
 
   const userWrites = [];
+  const lookupWrites = [];
   userSnap.docs.forEach((docSnap) => {
-    const privateDoc = planUser(docSnap.data());
+    const data = docSnap.data();
+    const authUid = data.authUid || docSnap.id;
+    const userId = data.id || docSnap.id;
+    lookupWrites.push({
+      ref: db.collection('userLookups').doc(authUid),
+      data: { userId },
+    });
+
+    const privateDoc = planUser(data);
     if (privateDoc) {
       userWrites.push({
-        uid: docSnap.id,
         publicRef: docSnap.ref,
         privateRef: db.collection('users').doc(docSnap.id).collection('private').doc('profile'),
         privateDoc,
@@ -129,13 +137,14 @@ async function main() {
     }
   });
 
-  const writeOps = groupWrites.length + inviteWrites.length + userWrites.length * 2;
+  const writeOps = groupWrites.length + inviteWrites.length + userWrites.length * 2 + lookupWrites.length;
 
   console.log(`Mode: ${APPLY ? 'APPLY' : 'DRY RUN (no writes; pass --apply to write)'}`);
   console.log(`Groups scanned: ${groupSnap.size}`);
   console.log(`Groups updated: ${groupWrites.length}`);
   console.log(`Invites created: ${inviteWrites.length}`);
   console.log(`Users migrated: ${userWrites.length}`);
+  console.log(`User lookups created or updated: ${lookupWrites.length}`);
   console.log(`Admin repairs: ${warnings.length}`);
   console.log(`Groups with no active members: ${groupsWithNoActiveMembers}`);
   if (warnings.length) {
@@ -152,6 +161,7 @@ async function main() {
   const ops = [];
   groupWrites.forEach(({ ref, patch }) => ops.push({ kind: 'set', ref, data: patch, merge: true }));
   inviteWrites.forEach(({ ref, data }) => ops.push({ kind: 'set', ref, data, merge: false }));
+  lookupWrites.forEach(({ ref, data }) => ops.push({ kind: 'set', ref, data, merge: true }));
   userWrites.forEach(({ publicRef, privateRef, privateDoc }) => {
     ops.push({ kind: 'set', ref: privateRef, data: privateDoc, merge: true });
     ops.push({

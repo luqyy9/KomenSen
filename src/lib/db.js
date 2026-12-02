@@ -20,6 +20,7 @@ import {
   getDocs,
   query,
   where,
+  runTransaction,
   arrayUnion,
   writeBatch,
   deleteField,
@@ -30,7 +31,9 @@ import { splitUserPatch, mergeUser, rootToPrivate } from './users.js';
 
 const USERS = 'users';
 const GROUPS = 'groups';
+const COUNTERS = 'counters';
 const PRIVATE_DOC = 'profile';
+const USER_LOOKUPS = 'userLookups';
 
 export function uid(prefix = '') {
   return prefix + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
@@ -42,47 +45,13 @@ function userPrivateRef(userId) {
   return doc(db, USERS, userId, 'private', PRIVATE_DOC);
 }
 
-function defaultPublicUser(fbUser) {
-  return {
-    id: fbUser.uid, name: fbUser.displayName || 'User',
-    email: fbUser.email || '', photo: '', lastGroupId: null,
-  };
-}
-
 // Subscribes to Firebase auth state; cb receives the Firestore user profile
 // (or null). Returns an unsubscribe function. On failure cb(null, err).
 export function watchUser(cb) {
   return onAuthStateChanged(auth, async (fbUser) => {
     if (!fbUser) { cb(null); return; }
     try {
-      const publicRef = doc(db, USERS, fbUser.uid);
-      const privateRef = userPrivateRef(fbUser.uid);
-      const [pub, priv] = await Promise.all([getDoc(publicRef), getDoc(privateRef)]);
-
-      if (!pub.exists()) {
-        // Account created via Firebase Auth but profile doc missing — create both.
-        const publicDoc = defaultPublicUser(fbUser);
-        const privateDoc = { income: 80000, personalSpends: [] };
-        await setDoc(publicRef, publicDoc);
-        await setDoc(privateRef, privateDoc);
-        cb({ ...publicDoc, ...privateDoc });
-        return;
-      }
-
-      let publicDoc = pub.data();
-      let privateDoc = priv.exists() ? priv.data() : undefined;
-
-      // Lazy migration for documents written before the public/private split.
-      if (Object.prototype.hasOwnProperty.call(publicDoc, 'income')
-        || Object.prototype.hasOwnProperty.call(publicDoc, 'personalSpends')) {
-        const split = rootToPrivate(publicDoc);
-        await setDoc(privateRef, split.privateDoc, { merge: true });
-        await updateDoc(publicRef, { income: deleteField(), personalSpends: deleteField() });
-        publicDoc = split.publicDoc;
-        privateDoc = split.privateDoc;
-      }
-
-      cb(mergeUser(publicDoc, privateDoc));
+      cb(await profileByAuthUid(fbUser));
     } catch (err) {
       cb(null, err);
     }
@@ -100,6 +69,29 @@ export async function logout() {
   await signOut(auth);
 }
 
+// Atomically reserve the next number (1, 2, 3, …) from a counter doc so
+// concurrent signups / group creations can never receive the same number.
+async function nextCounter(counterId) {
+  const ref = doc(db, COUNTERS, counterId);
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    const n = (snap.exists() ? snap.data().value : 0) + 1;
+    tx.set(ref, { value: n });
+    return n;
+  });
+}
+
+const nextUserNo = () => nextCounter('userNo');
+const nextGroupNo = () => nextCounter('groupNo');
+
+export function userNoLabel(n) {
+  return 'U' + String(n).padStart(5, '0');
+}
+
+export function groupNoLabel(n) {
+  return 'G' + String(n).padStart(5, '0');
+}
+
 // ---------- accounts ----------
 
 export async function signUp(name, email, password, photo) {
@@ -110,13 +102,15 @@ export async function signUp(name, email, password, photo) {
   try {
     const cred = await createUserWithEmailAndPassword(auth, norm, password);
     await updateProfile(cred.user, { displayName: name.trim() });
+    const no = await nextUserNo();
     const user = {
-      id: cred.user.uid, name: name.trim(), email: norm, photo: photo || '',
-      lastGroupId: null,
+      id: userNoLabel(no), authUid: cred.user.uid, userNo: no, userNoLabel: userNoLabel(no),
+      name: name.trim(), email: norm, photo: photo || '', lastGroupId: null,
     };
     const privateDoc = { income: 80000, personalSpends: [] };
-    await setDoc(doc(db, USERS, cred.user.uid), user);
-    await setDoc(userPrivateRef(cred.user.uid), privateDoc);
+    await setDoc(doc(db, USERS, user.id), user);
+    await setDoc(userPrivateRef(user.id), privateDoc);
+    await setDoc(doc(db, USER_LOOKUPS, cred.user.uid), { userId: user.id });
     return { user: { ...user, ...privateDoc } };
   } catch (e) {
     if (e.code === 'auth/email-already-in-use') return { error: 'That email is already signed up.' };
@@ -128,16 +122,66 @@ export async function signUp(name, email, password, photo) {
 export async function login(email, password) {
   try {
     const cred = await signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
-    const [pub, priv] = await Promise.all([
-      getDoc(doc(db, USERS, cred.user.uid)),
-      getDoc(userPrivateRef(cred.user.uid)),
-    ]);
-    const publicDoc = pub.exists()
-      ? pub.data()
-      : { id: cred.user.uid, name: cred.user.displayName || 'User', email: cred.user.email, photo: '', lastGroupId: null };
-    return { user: mergeUser(publicDoc, priv.exists() ? priv.data() : undefined) };
+    const profile = await profileByAuthUid(cred.user);
+    return { user: profile };
   } catch (e) {
     return { error: 'Wrong email or password.' };
+  }
+}
+
+// Profiles are keyed by their public label (U00001…), so find the profile doc
+// by its authUid field. Creates the profile if it is missing. The in-flight
+// map prevents the auth listener and the login call from double-creating a
+// profile for the same account in the same session.
+const profileInFlight = new Map();
+
+async function profileByAuthUid(fbUser) {
+  if (profileInFlight.has(fbUser.uid)) return profileInFlight.get(fbUser.uid);
+  const p = (async () => {
+    const snap = await getDocs(query(collection(db, USERS), where('authUid', '==', fbUser.uid)));
+    let publicDoc;
+    if (!snap.empty) {
+      publicDoc = snap.docs[0].data();
+    } else {
+      const legacySnap = await getDoc(doc(db, USERS, fbUser.uid));
+      if (legacySnap.exists()) {
+        publicDoc = legacySnap.data();
+      } else {
+        const no = await nextUserNo();
+        publicDoc = {
+          id: userNoLabel(no), authUid: fbUser.uid, userNo: no, userNoLabel: userNoLabel(no),
+          name: fbUser.displayName || 'User',
+          email: fbUser.email || '', photo: '', lastGroupId: null,
+        };
+        await setDoc(doc(db, USERS, publicDoc.id), publicDoc);
+        await setDoc(userPrivateRef(publicDoc.id), { income: 80000, personalSpends: [] });
+      }
+    }
+
+    const userId = publicDoc.id || fbUser.uid;
+    const publicRef = doc(db, USERS, userId);
+    const privateRef = userPrivateRef(userId);
+    const [pub, priv] = await Promise.all([getDoc(publicRef), getDoc(privateRef)]);
+    let currentPublicDoc = pub.exists() ? pub.data() : publicDoc;
+    let privateDoc = priv.exists() ? priv.data() : undefined;
+
+    if (Object.prototype.hasOwnProperty.call(currentPublicDoc, 'income')
+      || Object.prototype.hasOwnProperty.call(currentPublicDoc, 'personalSpends')) {
+      const split = rootToPrivate(currentPublicDoc);
+      await setDoc(privateRef, split.privateDoc, { merge: true });
+      await updateDoc(publicRef, { income: deleteField(), personalSpends: deleteField() });
+      currentPublicDoc = split.publicDoc;
+      privateDoc = split.privateDoc;
+    }
+
+    await setDoc(doc(db, USER_LOOKUPS, fbUser.uid), { userId });
+    return mergeUser(currentPublicDoc, privateDoc);
+  })();
+  profileInFlight.set(fbUser.uid, p);
+  try {
+    return await p;
+  } finally {
+    profileInFlight.delete(fbUser.uid);
   }
 }
 
@@ -162,6 +206,7 @@ export async function updateUser(userId, patch) {
     name: merged.name,
     email: merged.email,
     photo: merged.photo,
+    userNoLabel: merged.userNoLabel,
     lastGroupId: merged.lastGroupId ?? null,
   });
   return merged;
@@ -184,9 +229,11 @@ function todayISO() {
 export async function createGroup(user, { name, type, maxMembers }) {
   if (!name.trim()) return { error: 'Group name is required.' };
   const max = Math.min(12, Math.max(2, parseInt(maxMembers) || 6));
-  const groupId = uid('g_');
+  const no = await nextGroupNo();
+  const groupId = groupNoLabel(no);
   const group = {
-    id: groupId, name: name.trim(), type: type || 'Other', maxMembers: max,
+    id: groupId, groupNo: no, groupNoLabel: groupId,
+    name: name.trim(), type: type || 'Other', maxMembers: max,
     inviteCode: makeCode(), createdBy: user.id,
     members: [{ userId: user.id, role: 'admin', moveIn: todayISO(), moveOut: null }],
     activeMemberIds: [user.id],
@@ -398,10 +445,10 @@ export function cacheUsers(users) {
 }
 
 export function getDB() {
-  // Synchronous shim: UI only uses getDB().users[id] for name/email lookup.
+  // Synchronous shim: UI only uses getDB().users[id] for name/id lookup.
   return {
     users: Object.fromEntries(
-      [...userCache.entries()].map(([id, u]) => [id, { name: u.name, email: u.email, photo: u.photo }])
+      [...userCache.entries()].map(([id, u]) => [id, { name: u.name, email: u.email, photo: u.photo, userNoLabel: u.userNoLabel }])
     ),
   };
 }
@@ -413,7 +460,9 @@ export async function loadUsersByIds(ids) {
     if (snap.exists()) {
       // Public document only — income and personalSpends are private.
       const u = snap.data();
-      userCache.set(id, { id: u.id || id, name: u.name, email: u.email, photo: u.photo });
+      userCache.set(id, {
+        id: u.id || id, name: u.name, email: u.email, photo: u.photo, userNoLabel: u.userNoLabel,
+      });
     } else {
       userCache.set(id, { id, name: 'Unknown', email: '' });
     }

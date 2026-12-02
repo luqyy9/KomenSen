@@ -116,7 +116,7 @@ export default function GroupsScreen({ me, refresh, embedded, currentGroupId, on
           return (
             <div key={m.userId} className="card">
               <div className="row">
-                <span>{u.name}{m.userId === me.id ? ' (me)' : ''}</span>
+                <span>{u.userNoLabel ? u.userNoLabel + ' · ' : ''}{u.name}{m.userId === me.id ? ' (me)' : ''}</span>
                 <span className={'tag ' + (m.role === 'admin' ? 'tag-accent' : '')}>{m.role === 'admin' ? 'Admin' : 'Member'}</span>
               </div>
               <div className="row small muted"><span>{u.email}</span><span className={'tag ' + (m.moveOut ? 'tag-out' : '')}>{m.moveOut ? 'Moved out' : 'Active'}</span></div>

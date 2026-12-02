@@ -20,8 +20,11 @@ import {
   getDocs,
   query,
   where,
+  arrayUnion,
+  writeBatch,
 } from 'firebase/firestore';
 import { auth, db } from './firebase.js';
+import { activeIds, adminIds, applyJoin, applyLeave } from './membership.js';
 
 const USERS = 'users';
 const GROUPS = 'groups';
@@ -126,9 +129,22 @@ export async function createGroup(user, { name, type, maxMembers }) {
     id: groupId, name: name.trim(), type: type || 'Other', maxMembers: max,
     inviteCode: makeCode(), createdBy: user.id,
     members: [{ userId: user.id, role: 'admin', moveIn: todayISO(), moveOut: null }],
+    activeMemberIds: [user.id],
+    formerMemberIds: [],
+    adminIds: [user.id],
     receipts: [], bills: [], settlements: [], daysHome: {},
   };
   await setDoc(doc(db, GROUPS, groupId), group);
+  try {
+    // The invite document is how non-members discover a house. A group nobody
+    // can discover is worse than no group, so roll back if this write fails.
+    await setDoc(doc(db, 'invites', group.inviteCode), {
+      groupId, name: group.name, type: group.type, maxMembers: group.maxMembers,
+    });
+  } catch {
+    await deleteDoc(doc(db, GROUPS, groupId)).catch(() => {});
+    return { error: 'Could not create the invite code. Try again.' };
+  }
   await updateUser(user.id, { lastGroupId: groupId });
   return { group };
 }
@@ -144,33 +160,53 @@ export async function getGroup(groupId) {
 }
 
 export async function groupsForUser(userId) {
-  // Fetch all groups and filter client-side: groups are few and the members
-  // array has no indexable per-user field in Firestore without array-contains
-  // on an exact match — array-contains works, but we also need moveOut state.
-  const snap = await getDocs(collection(db, GROUPS));
-  return snap.docs.map((d) => d.data()).filter((g) => g.members.some((m) => m.userId === userId));
-}
-
-export function isFull(group) {
-  return group.members.length >= group.maxMembers;
+  // array-contains on a single field needs no composite index.
+  const snap = await getDocs(query(
+    collection(db, GROUPS),
+    where('activeMemberIds', 'array-contains', userId)
+  ));
+  return snap.docs.map((d) => d.data());
 }
 
 export async function findGroupByCode(code) {
   const norm = (code || '').trim().toUpperCase();
   if (!norm) return null;
-  const snap = await getDocs(query(collection(db, GROUPS), where('inviteCode', '==', norm)));
-  return snap.empty ? null : snap.docs[0].data();
+  // Invites are readable by any signed-in user; the group itself is not.
+  const snap = await getDoc(doc(db, 'invites', norm));
+  return snap.exists() ? { ...snap.data(), code: norm } : null;
 }
 
 export async function joinByCode(user, code, moveIn) {
-  const group = await findGroupByCode(code);
-  if (!group) return { error: 'Invalid invite code.' };
-  if (group.members.some((m) => m.userId === user.id)) return { error: 'You are already in this group.' };
-  if (isFull(group)) return { error: `"${group.name}" is full (${group.maxMembers} members).` };
-  group.members.push({ userId: user.id, role: 'member', moveIn: moveIn || todayISO(), moveOut: null });
-  await saveGroup(group);
-  await updateUser(user.id, { lastGroupId: group.id });
-  return { group };
+  // Do not read the group here — the joiner is not a member yet and the rules
+  // deny the read. Everything the UI needs comes from the invite document.
+  const invite = await findGroupByCode(code);
+  if (!invite) return { error: 'Invalid invite code.' };
+  const groupId = invite.groupId;
+  try {
+    // Write blindly and let the rules decide (joinsNew: not active, never a
+    // former member, capacity, and only these two array fields changed).
+    await updateDoc(doc(db, GROUPS, groupId), {
+      activeMemberIds: arrayUnion(user.id),
+      members: arrayUnion({
+        userId: user.id,
+        role: 'member',
+        moveIn: moveIn || todayISO(),
+        moveOut: null,
+      }),
+    });
+  } catch (e) {
+    if (e.code === 'permission-denied') {
+      return {
+        error:
+          'Could not join. The house may be full, or you lived here before — ask an admin to move you back in.',
+      };
+    }
+    throw e;
+  }
+  await updateUser(user.id, { lastGroupId: groupId });
+  return {
+    group: { id: groupId, name: invite.name, type: invite.type, maxMembers: invite.maxMembers },
+  };
 }
 
 export async function addByEmail(actorId, groupId, email, moveIn) {
@@ -181,33 +217,51 @@ export async function addByEmail(actorId, groupId, email, moveIn) {
   const snap = await getDocs(query(collection(db, USERS), where('email', '==', norm)));
   if (snap.empty) return { error: 'No account with that email yet — share the invite code instead.' };
   const user = snap.docs[0].data();
-  if (group.members.some((m) => m.userId === user.id)) return { error: 'Already a member.' };
-  if (isFull(group)) return { error: `"${group.name}" is full (${group.maxMembers} members).` };
-  group.members.push({ userId: user.id, role: 'member', moveIn: moveIn || todayISO(), moveOut: null });
-  await saveGroup(group);
-  return { group };
+  const res = applyJoin(group, user, moveIn || todayISO());
+  if (res.error) return { error: res.error };
+  await saveGroup(res.group);
+  return { group: res.group };
 }
 
 export async function regenerateCode(actorId, groupId) {
   const group = await getGroup(groupId);
   if (!group) return { error: 'Group not found.' };
   if (!isAdmin(group, actorId)) return { error: 'Only admins can regenerate the code.' };
-  group.inviteCode = makeCode();
+  const oldCode = group.inviteCode;
+  const nextCode = makeCode();
+  // Create the new invite before the group points at it: if this fails, the
+  // old code keeps working instead of producing a code nobody can use.
+  try {
+    await setDoc(doc(db, 'invites', nextCode), {
+      groupId, name: group.name, type: group.type, maxMembers: group.maxMembers,
+    });
+  } catch {
+    return { error: 'Could not generate a new invite code. Try again.' };
+  }
+  group.inviteCode = nextCode;
   await saveGroup(group);
+  if (oldCode) await deleteDoc(doc(db, 'invites', oldCode)).catch(() => {});
   return { group };
 }
 
 export function isAdmin(group, userId) {
-  const m = group.members.find((x) => x.userId === userId);
-  return !!m && m.role === 'admin';
+  return adminIds(group).includes(userId);
 }
 
 export async function setRole(actorId, groupId, userId, role) {
   const group = await getGroup(groupId);
+  if (!group) return { error: 'Group not found.' };
   if (!isAdmin(group, actorId)) return { error: 'Only admins can change roles.' };
   const m = group.members.find((x) => x.userId === userId);
   if (!m) return { error: 'Member not found.' };
-  m.role = role;
+  const admins = adminIds(group);
+  if (role !== 'admin' && admins.length === 1 && admins.includes(userId)) {
+    return { error: 'There must be at least one admin.' };
+  }
+  group.members = group.members.map((x) => (x.userId === userId ? { ...x, role } : x));
+  group.adminIds = role === 'admin'
+    ? [...admins.filter((id) => id !== userId), userId]
+    : admins.filter((id) => id !== userId);
   await saveGroup(group);
   return { group };
 }
@@ -216,13 +270,12 @@ export async function setRole(actorId, groupId, userId, role) {
 // date, so shares in old bills/receipts stay intact and stay computable.
 export async function removeMember(actorId, groupId, userId) {
   const group = await getGroup(groupId);
+  if (!group) return { error: 'Group not found.' };
   if (!isAdmin(group, actorId)) return { error: 'Only admins can remove members.' };
-  const m = group.members.find((x) => x.userId === userId);
-  if (!m) return { error: 'Member not found.' };
-  if (m.moveOut) return { error: 'Already moved out.' };
-  m.moveOut = todayISO();
-  await saveGroup(group);
-  return { group };
+  const res = applyLeave(group, userId, todayISO());
+  if (res.error) return { error: res.error };
+  await saveGroup(res.group);
+  return { group: res.group };
 }
 
 export async function setMoveDates(groupId, userId, { moveIn, moveOut }) {
@@ -242,7 +295,8 @@ export async function updateGroup(actorId, groupId, patch) {
   if (patch.type !== undefined) group.type = patch.type;
   if (patch.maxMembers !== undefined) {
     const max = Math.min(12, Math.max(2, parseInt(patch.maxMembers) || 6));
-    if (max < group.members.length) return { error: `Max members cannot be below the current ${group.members.length} members.` };
+    const active = activeIds(group).length;
+    if (max < active) return { error: `Max members cannot be below the current ${active} active members.` };
     group.maxMembers = max;
   }
   await saveGroup(group);
@@ -251,8 +305,13 @@ export async function updateGroup(actorId, groupId, patch) {
 
 export async function deleteGroup(actorId, groupId) {
   const group = await getGroup(groupId);
+  if (!group) return { error: 'Group not found.' };
   if (!isAdmin(group, actorId)) return { error: 'Only admins can delete the group.' };
-  await deleteDoc(doc(db, GROUPS, groupId));
+  // Delete the invite and the group together so a failure cannot orphan one.
+  const batch = writeBatch(db);
+  if (group.inviteCode) batch.delete(doc(db, 'invites', group.inviteCode));
+  batch.delete(doc(db, GROUPS, groupId));
+  await batch.commit();
   return {};
 }
 

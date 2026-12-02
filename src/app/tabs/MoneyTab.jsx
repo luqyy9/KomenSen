@@ -19,7 +19,7 @@ export default function MoneyTab({ me, group, groups, refresh }) {
     if (!sen) return;
     await db.updateUser(me.id, {
       personalSpends: [
-        ...((db.getDB().users[me.id] || me).personalSpends || []),
+        ...(me.personalSpends || []),
         { id: db.uid('p_'), name: quickName || 'Cash spending', sen, date: todayISO(), category: 'variable' },
       ],
     });
@@ -36,7 +36,7 @@ export default function MoneyTab({ me, group, groups, refresh }) {
     { label: 'Reserve', sen: sum.reserve },
   ];
   const maxBar = Math.max(...bars.map((b) => b.sen), 1);
-  const spends = ((db.getDB().users[me.id] || me).personalSpends || []);
+  const spends = me.personalSpends || [];
 
   return (
     <div>

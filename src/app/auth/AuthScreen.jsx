@@ -29,7 +29,7 @@ export default function AuthScreen({ onAuthed }) {
 
   return (
     <div className="app">
-      <header className="topbar"><h1>Housemate Hub</h1></header>
+      <header className="topbar"><h1>KomenSen</h1></header>
       <main className="view">
         <h2>{mode === 'login' ? 'Log in' : 'Sign up'}</h2>
         <form onSubmit={submit} className="card">

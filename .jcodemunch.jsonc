@@ -1,0 +1,13 @@
+// jcodemunch-mcp project config.
+// Keeps the index focused on application code: agent skills, build output and
+// dependencies are not symbols you want ranked against your own source.
+{
+  "extra_ignore_patterns": [
+    ".agents/",
+    ".next/",
+    "node_modules/",
+    "coverage/",
+    "playwright-report/",
+    "test-results/"
+  ]
+}

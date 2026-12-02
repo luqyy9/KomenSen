@@ -4,6 +4,7 @@ import React from 'react';
 import { RM } from '../../lib/money.js';
 import * as db from '../../lib/db.js';
 import { myMoneySummary, activeMembers, todayISO } from '../../lib/store.js';
+import { applyLeave } from '../../lib/membership.js';
 
 export default function Home({ me, group, groups, refresh, go, bal }) {
   const userName = (id) => (db.getDB().users[id] || { name: '?' }).name + (id === me.id ? ' (me)' : '');
@@ -21,10 +22,9 @@ export default function Home({ me, group, groups, refresh, go, bal }) {
     if (!confirm(`Leave "${group.name}"? Your past shares stay in old bills.`)) return;
     const res = await db.leaveGroup(me.id, group.id);
     if (res.error) return;
-    const g = res.group;
-    const m = g.members.find((x) => x.userId === me.id);
-    m.moveOut = todayISO();
-    await db.saveGroup(g);
+    const left = applyLeave(res.group, me.id, todayISO());
+    if (left.error) { alert(left.error); return; }
+    await db.saveGroup(left.group);
     refresh();
   };
 

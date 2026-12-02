@@ -8,9 +8,26 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
+.next
+.vercel
+out
+build
 dist
 dist-ssr
+__pycache__
+*.pyc
 *.local
+
+# Test output
+test-results
+playwright-report
+blob-report
+coverage
+
+# Environment and credentials
+.env
+.env.*
+serviceAccount*.json
 
 # Editor directories and files
 .vscode/*

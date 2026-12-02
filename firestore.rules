@@ -1,0 +1,118 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function currentUserId() {
+      let lookupPath = /databases/$(database)/documents/userLookups/$(request.auth.uid);
+      return exists(lookupPath) ? get(lookupPath).data.userId : request.auth.uid;
+    }
+    function ownsUserProfile(userId) {
+      return isSignedIn()
+        && (request.auth.uid == userId
+          || (exists(/databases/$(database)/documents/users/$(userId))
+            && get(/databases/$(database)/documents/users/$(userId)).data.authUid == request.auth.uid));
+    }
+    function ownsUserProfileAfter(userId) {
+      let profilePath = /databases/$(database)/documents/users/$(userId);
+      return isSignedIn()
+        && existsAfter(profilePath)
+        && getAfter(profilePath).data.authUid == request.auth.uid;
+    }
+    function canRead() {
+      return isSignedIn() && currentUserId() in resource.data.activeMemberIds;
+    }
+    function canWrite() {
+      return canRead();
+    }
+    function isAdmin() {
+      return canRead() && currentUserId() in resource.data.adminIds;
+    }
+
+    // A signed-in user adding themselves to a house they never lived in.
+    function joinsNew() {
+      let addedMember = request.resource.data.members[resource.data.members.size()];
+      return isSignedIn()
+        && !(currentUserId() in resource.data.activeMemberIds)
+        && !(currentUserId() in resource.data.formerMemberIds)
+        && request.resource.data.activeMemberIds.hasAll(resource.data.activeMemberIds)
+        && request.resource.data.activeMemberIds.size() == resource.data.activeMemberIds.size() + 1
+        && currentUserId() in request.resource.data.activeMemberIds
+        && request.resource.data.activeMemberIds.size() <= resource.data.maxMembers
+        && addedMember.userId == currentUserId()
+        && addedMember.role == 'member'
+        && addedMember.moveIn is string
+        && addedMember.moveOut == null
+        && addedMember.keys().hasOnly(['userId', 'role', 'moveIn', 'moveOut'])
+        && request.resource.data.members.hasAll(resource.data.members)
+        && request.resource.data.members.size() == resource.data.members.size() + 1
+        && request.resource.data.diff(resource.data)
+             .affectedKeys().hasOnly(['members', 'activeMemberIds']);
+    }
+
+    // Non-admin members may only touch the ledger fields.
+    function memberUpdate() {
+      return canWrite()
+        && !(request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'id', 'adminIds', 'createdBy', 'inviteCode', 'name', 'type', 'maxMembers',
+          'members', 'activeMemberIds', 'formerMemberIds'
+        ]));
+    }
+
+    match /userLookups/{uid} {
+      allow get: if isSignedIn() && request.auth.uid == uid;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['userId'])
+        && request.resource.data.userId is string
+        && (request.resource.data.userId == uid
+          || ownsUserProfileAfter(request.resource.data.userId));
+      allow update, delete: if false;
+    }
+
+    match /users/{uid} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.id == uid
+        && !request.resource.data.keys().hasAny(['income', 'personalSpends'])
+        && (request.auth.uid == uid || request.resource.data.authUid == request.auth.uid);
+      allow update: if isSignedIn()
+        && (request.auth.uid == uid || resource.data.authUid == request.auth.uid)
+        && request.resource.data.id == resource.data.id
+        && !request.resource.data.keys().hasAny(['income', 'personalSpends'])
+        && request.resource.data.get('authUid', '') == resource.data.get('authUid', '');
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow read, update, delete: if ownsUserProfile(uid);
+        allow create: if ownsUserProfile(uid) || ownsUserProfileAfter(uid);
+      }
+    }
+
+    match /groups/{groupId} {
+      allow read: if canRead();
+      allow create: if isSignedIn()
+        && currentUserId() in request.resource.data.activeMemberIds
+        && currentUserId() in request.resource.data.adminIds
+        && request.resource.data.formerMemberIds.size() == 0;
+      allow update: if memberUpdate() || isAdmin() || joinsNew();
+      allow delete: if isAdmin();
+    }
+
+    match /invites/{code} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && request.resource.data.groupId is string
+        && currentUserId() in get(
+             /databases/$(database)/documents/groups/$(request.resource.data.groupId)
+           ).data.adminIds;
+      allow update, delete: if isSignedIn()
+        && currentUserId() in get(
+             /databases/$(database)/documents/groups/$(resource.data.groupId)
+           ).data.adminIds;
+    }
+  }
+}

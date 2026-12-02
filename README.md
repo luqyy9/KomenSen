@@ -28,8 +28,23 @@ This project uses the standard Next.js build, so Vercel needs no `vercel.json`:
 2. In Vercel, **Add New → Project** and import the repo. The framework is
    detected as Next.js; keep the default build command (`npm run build`) and
    output settings.
-3. Deploy. No environment variables are required — all state lives in the
-   browser's `localStorage`, and there is no database or API.
+3. Deploy. No environment variables are required — the Firebase web config is
+   committed in `src/lib/firebase.js`, and account/group state lives in Cloud
+   Firestore.
+
+### Firestore security rules
+
+The rules in `firestore.rules` must be published to the Firebase project
+(`selfduit`) whenever they change. A client talking to an older rule set fails
+with `Missing or insufficient permissions.`
+
+```bash
+npx firebase-tools login
+npx firebase-tools deploy --only firestore:rules --project selfduit
+```
+
+You can also paste `firestore.rules` into Firebase Console → Firestore
+Database → Rules and publish.
 
 `engines.node` in `package.json` sets the minimum runtime. To deploy from the
 CLI instead: `npx vercel` (preview) or `npx vercel --prod`.
@@ -44,7 +59,7 @@ src/lib/           # Shared state and money helpers
 AGENTS.md          # Agent instructions, including the skill-precedence policy
 ```
 
-Unit tests are run with Vitest (`npm test`), configured in `vitest.config.mjs` with jsdom and Testing Library. Playwright is installed for browser tests but has no config or suite yet. State is kept client-side, so no environment variables or backend services are required.
+Unit tests are run with Vitest (`npm test`), configured in `vitest.config.mjs` with jsdom and Testing Library. Playwright is installed for browser tests but has no config or suite yet. State is stored in Cloud Firestore and the Firebase web config is committed in `src/lib/firebase.js`, so no environment variables are required.
 
 ## Agent skills: Mobile App Development workflow
 

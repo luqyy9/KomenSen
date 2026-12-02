@@ -83,12 +83,12 @@ export default function ReceiptTab({ me, group, refresh }) {
 
   const removeItem = (id) => setDraft((d) => ({ ...d, items: d.items.filter((it) => it.id !== id) }));
 
-  const post = () => {
+  const post = async () => {
     if (unclaimed.length > 0) { setError('Some items are not claimed by anyone.'); return; }
     if (totalMismatch) { setError(`Shares (${RM(claimedSum)}) do not match receipt total (${RM(total)}).`); return; }
-    const g = db.getGroup(group.id);
+    const g = await db.getGroup(group.id);
     g.receipts.push({ ...draft, posted: true, shares: calc.shares });
-    db.saveGroup(g);
+    await db.saveGroup(g);
     setDraft(null);
     refresh();
   };

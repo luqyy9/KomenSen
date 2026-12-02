@@ -20,11 +20,13 @@ import {
   getDocs,
   query,
   where,
+  runTransaction,
 } from 'firebase/firestore';
 import { auth, db } from './firebase.js';
 
 const USERS = 'users';
 const GROUPS = 'groups';
+const COUNTERS = 'counters';
 
 export function uid(prefix = '') {
   return prefix + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
@@ -37,19 +39,7 @@ export function uid(prefix = '') {
 export function watchUser(cb) {
   return onAuthStateChanged(auth, async (fbUser) => {
     if (!fbUser) { cb(null); return; }
-    const snap = await getDoc(doc(db, USERS, fbUser.uid));
-    if (!snap.exists()) {
-      // Account created via Firebase Auth but profile doc missing — create it.
-      const user = {
-        id: fbUser.uid, name: fbUser.displayName || 'User',
-        email: fbUser.email || '', photo: '',
-        income: 80000, personalSpends: [], lastGroupId: null,
-      };
-      await setDoc(doc(db, USERS, fbUser.uid), user);
-      cb(user);
-      return;
-    }
-    cb(snap.data());
+    cb(await profileByAuthUid(fbUser));
   });
 }
 
@@ -65,6 +55,29 @@ export async function logout() {
   await signOut(auth);
 }
 
+// Atomically reserve the next number (1, 2, 3, …) from a counter doc so
+// concurrent signups / group creations can never receive the same number.
+async function nextCounter(counterId) {
+  const ref = doc(db, COUNTERS, counterId);
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    const n = (snap.exists() ? snap.data().value : 0) + 1;
+    tx.set(ref, { value: n });
+    return n;
+  });
+}
+
+const nextUserNo = () => nextCounter('userNo');
+const nextGroupNo = () => nextCounter('groupNo');
+
+export function userNoLabel(n) {
+  return 'U' + String(n).padStart(5, '0');
+}
+
+export function groupNoLabel(n) {
+  return 'G' + String(n).padStart(5, '0');
+}
+
 // ---------- accounts ----------
 
 export async function signUp(name, email, password, photo) {
@@ -75,11 +88,15 @@ export async function signUp(name, email, password, photo) {
   try {
     const cred = await createUserWithEmailAndPassword(auth, norm, password);
     await updateProfile(cred.user, { displayName: name.trim() });
+    const no = await nextUserNo();
     const user = {
-      id: cred.user.uid, name: name.trim(), email: norm, photo: photo || '',
+      id: userNoLabel(no), authUid: cred.user.uid, userNo: no, userNoLabel: userNoLabel(no),
+      name: name.trim(), email: norm, photo: photo || '',
       income: 80000, personalSpends: [], lastGroupId: null,
     };
-    await setDoc(doc(db, USERS, cred.user.uid), user);
+    // The Firestore document ID is the public label (U00001, …); authUid
+    // links it back to the Firebase Auth account.
+    await setDoc(doc(db, USERS, user.id), user);
     return { user };
   } catch (e) {
     if (e.code === 'auth/email-already-in-use') return { error: 'That email is already signed up.' };
@@ -91,10 +108,39 @@ export async function signUp(name, email, password, photo) {
 export async function login(email, password) {
   try {
     const cred = await signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
-    const snap = await getDoc(doc(db, USERS, cred.user.uid));
-    return { user: snap.exists() ? snap.data() : { id: cred.user.uid, name: cred.user.displayName || 'User', email: cred.user.email, income: 80000, personalSpends: [], lastGroupId: null } };
+    const profile = await profileByAuthUid(cred.user);
+    return { user: profile };
   } catch (e) {
     return { error: 'Wrong email or password.' };
+  }
+}
+
+// Profiles are keyed by their public label (U00001…), so find the profile doc
+// by its authUid field. Creates the profile if it is missing. The in-flight
+// map prevents the auth listener and the login call from double-creating a
+// profile for the same account in the same session.
+const profileInFlight = new Map();
+
+async function profileByAuthUid(fbUser) {
+  if (profileInFlight.has(fbUser.uid)) return profileInFlight.get(fbUser.uid);
+  const p = (async () => {
+    const snap = await getDocs(query(collection(db, USERS), where('authUid', '==', fbUser.uid)));
+    if (!snap.empty) return snap.docs[0].data();
+    const no = await nextUserNo();
+    const user = {
+      id: userNoLabel(no), authUid: fbUser.uid, userNo: no, userNoLabel: userNoLabel(no),
+      name: fbUser.displayName || 'User',
+      email: fbUser.email || '', photo: '',
+      income: 80000, personalSpends: [], lastGroupId: null,
+    };
+    await setDoc(doc(db, USERS, user.id), user);
+    return user;
+  })();
+  profileInFlight.set(fbUser.uid, p);
+  try {
+    return await p;
+  } finally {
+    profileInFlight.delete(fbUser.uid);
   }
 }
 
@@ -121,9 +167,11 @@ function todayISO() {
 export async function createGroup(user, { name, type, maxMembers }) {
   if (!name.trim()) return { error: 'Group name is required.' };
   const max = Math.min(12, Math.max(2, parseInt(maxMembers) || 6));
-  const groupId = uid('g_');
+  const no = await nextGroupNo();
+  const groupId = groupNoLabel(no);
   const group = {
-    id: groupId, name: name.trim(), type: type || 'Other', maxMembers: max,
+    id: groupId, groupNo: no, groupNoLabel: groupId,
+    name: name.trim(), type: type || 'Other', maxMembers: max,
     inviteCode: makeCode(), createdBy: user.id,
     members: [{ userId: user.id, role: 'admin', moveIn: todayISO(), moveOut: null }],
     receipts: [], bills: [], settlements: [], daysHome: {},
@@ -279,10 +327,10 @@ export function cacheUsers(users) {
 }
 
 export function getDB() {
-  // Synchronous shim: UI only uses getDB().users[id] for name/email lookup.
+  // Synchronous shim: UI only uses getDB().users[id] for name/id lookup.
   return {
     users: Object.fromEntries(
-      [...userCache.entries()].map(([id, u]) => [id, { name: u.name, email: u.email, photo: u.photo, income: u.income, personalSpends: u.personalSpends || [] }])
+      [...userCache.entries()].map(([id, u]) => [id, { name: u.name, email: u.email, photo: u.photo, userNoLabel: u.userNoLabel, income: u.income, personalSpends: u.personalSpends || [] }])
     ),
   };
 }

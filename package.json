@@ -14,7 +14,8 @@
     "test": "vitest run",
     "test:unit": "vitest run",
     "test:e2e": "playwright test",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "backfill": "node scripts/backfill.mjs"
   },
   "dependencies": {
     "firebase": "^13.4.0",
@@ -29,6 +30,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "firebase-admin": "^14.5.1",
     "jsdom": "^31.0.1",
     "oxlint": "^1.94.0",
     "vitest": "^5.1.2"

@@ -51,7 +51,7 @@ export default function Page() {
     return (
       <div className="app">
         <header className="topbar">
-          <h1>Housemate Hub</h1>
+          <h1>KomenSen</h1>
           <button className="btn ghost small" onClick={() => { db.logout(); refresh(); }}>Log out</button>
         </header>
         <main className="view"><GroupsScreen me={me} refresh={refresh} embedded /></main>
@@ -78,7 +78,7 @@ export default function Page() {
   return (
     <div className="app">
       <header className="topbar">
-        <h1>Housemate Hub</h1>
+        <h1>KomenSen</h1>
         <div className="row btnrow" style={{ gap: 8 }}>
           <button className="btn ghost small" onClick={() => { db.logout(); refresh(); }}>Log out</button>
         </div>

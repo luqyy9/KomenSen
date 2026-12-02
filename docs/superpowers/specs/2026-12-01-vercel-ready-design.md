@@ -5,7 +5,7 @@ Status: approved (scope chosen by the user)
 
 ## Intent
 
-Make SelfDuit deployable on Vercel with a clean production build, correct runtime
+Make KomenSen deployable on Vercel with a clean production build, correct runtime
 behaviour for a client-side localStorage app, and documented deploy steps — without
 redesigning the UI.
 

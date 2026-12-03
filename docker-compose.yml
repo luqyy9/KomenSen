@@ -1,0 +1,15 @@
+# Self-hosted OCR sidecar for receipt scanning (Feature 2).
+# The Next.js API route (/api/ocr) is the only caller; the SECRET_KEY never
+# reaches the browser. Start with: docker compose up -d
+services:
+  ocr:
+    image: ghcr.io/pt-perkasa-pilar-utama/ppu-paddle-ocr/serve:latest
+    ports:
+      - "127.0.0.1:8090:8080"
+    environment:
+      # Change this before exposing anything beyond localhost.
+      SECRET_KEY: ${OCR_SECRET_KEY:-dev-ocr-secret}
+      MAX_UPLOAD_BYTES: 10485760
+      DEFAULT_STRATEGY: per-line
+      MIN_CONFIDENCE: "0.5"
+    restart: unless-stopped

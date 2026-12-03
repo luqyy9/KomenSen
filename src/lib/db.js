@@ -5,6 +5,7 @@
 
 import {
   signInWithEmailAndPassword,
+  sendPasswordResetEmail,
   createUserWithEmailAndPassword,
   signOut,
   onAuthStateChanged,
@@ -32,6 +33,7 @@ import { mergeConcurrentGroup } from './group-concurrency.js';
 
 const USERS = 'users';
 const GROUPS = 'groups';
+const COUNTERS = 'counters';
 const PRIVATE_DOC = 'profile';
 const USER_LOOKUPS = 'userLookups';
 const groupSnapshots = new WeakMap();
@@ -70,8 +72,30 @@ export async function logout() {
   await signOut(auth);
 }
 
-function newEntityId(prefix, collectionName) {
-  return prefix + doc(collection(db, collectionName)).id;
+// Public IDs follow U00001 / G00001: an atomically incremented counter doc
+// reserves the next number, so concurrent creations can never collide.
+async function nextEntityNo(counterId) {
+  const ref = doc(db, COUNTERS, counterId);
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    const n = (snap.exists() ? snap.data().value : 0) + 1;
+    tx.set(ref, { value: n });
+    return n;
+  });
+}
+
+function entityId(counterId, prefix, n) {
+  return prefix + String(n).padStart(5, '0');
+}
+
+async function nextUserId() {
+  const n = await nextEntityNo('userNo');
+  return entityId('userNo', 'U', n);
+}
+
+async function nextGroupId() {
+  const n = await nextEntityNo('groupNo');
+  return entityId('groupNo', 'G', n);
 }
 
 export function userNoLabel(n) {
@@ -123,6 +147,21 @@ export async function login(email, password) {
   }
 }
 
+// Sends Firebase's standard password-reset email to the given address.
+export async function resetPassword(email) {
+  const norm = (email || '').trim().toLowerCase();
+  if (!norm || !norm.includes('@')) return { error: 'Enter your email above first.' };
+  try {
+    await sendPasswordResetEmail(auth, norm);
+    return {};
+  } catch (e) {
+    if (e.code === 'auth/invalid-email') return { error: 'That email address is not valid.' };
+    // auth/user-not-found and similar are reported generically so the form
+    // doesn't leak which emails have accounts.
+    return { error: 'Could not send a reset email. Try again in a moment.' };
+  }
+}
+
 // Find the profile doc by its authUid mapping. Creates the profile if it is
 // missing. The in-flight map prevents the auth listener and login from
 // double-creating a profile for the same account in the same session.
@@ -167,7 +206,11 @@ async function profileByAuthUid(fbUser, profile = {}) {
       const candidateProfile = candidateRef ? await tx.get(candidateRef) : null;
       let existingProfile = candidateProfile?.exists() ? candidateProfile.data() : null;
 
-      const reservedUserId = existingProfile ? existingUserId : mappedUserId || newEntityId('U', USERS);
+      // mappedUserId may point at a deleted legacy doc (raw authUid key with no
+      // authUid field). Trusting it would re-create an orphan profile, so only
+      // reuse it when it looks like a proper entity id.
+      const safeMapped = /^U\d{5}$/.test(mappedUserId || '') ? mappedUserId : null;
+      const reservedUserId = existingProfile ? existingUserId : safeMapped || await nextUserId();
       if (!existingProfile) {
         existingProfile = {
           id: reservedUserId,
@@ -256,7 +299,7 @@ function todayISO() {
 export async function createGroup(user, { name, type, maxMembers }) {
   if (!name.trim()) return { error: 'Group name is required.' };
   const max = Math.min(12, Math.max(2, parseInt(maxMembers) || 6));
-  const groupId = newEntityId('G', GROUPS);
+  const groupId = await nextGroupId();
   const group = {
     id: groupId, groupNoLabel: groupId,
     name: name.trim(), type: type || 'Other', maxMembers: max,

@@ -101,6 +101,12 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    match /counters/{counterId} {
+      // Sequential ID reservation (U00001/G00001). Any signed-in user may
+      // read/increment; the transaction keeps it monotonic.
+      allow read, write: if isSignedIn();
+    }
+
     match /invites/{code} {
       allow get: if isSignedIn();
       allow list: if false;
@@ -116,3 +122,4 @@ service cloud.firestore {
     }
   }
 }
+

@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import * as db from '../../lib/db.js';
-import { myGroupBalance, GROUP_TYPES } from '../../lib/store.js';
+import { balances, myGroupBalance, GROUP_TYPES } from '../../lib/store.js';
 import { activeIds, isFull } from '../../lib/membership.js';
 import { RM } from '../../lib/money.js';
 
@@ -75,7 +75,17 @@ export default function GroupsScreen({ me, refresh, embedded, currentGroupId, on
     };
     const promote = (uid) => act(() => db.setRole(me.id, group.id, uid, 'admin'));
     const demote = (uid) => act(() => db.setRole(me.id, group.id, uid, 'member'));
-    const remove = (uid) => act(() => db.removeMember(me.id, group.id, uid));
+    // Warn before removing someone whose balance is not settled; their record
+    // (and every past share) stays in the group history either way.
+    const remove = (uid) => {
+      const u = db.getDB().users[uid] || { name: 'this member' };
+      const bal = balances(group)[uid] || 0;
+      let msg = `Remove ${u.name}? Their history stays in the records.`;
+      if (bal > 0) msg = `${u.name} is still owed ${RM(bal)} by the house. Remove them anyway? Their history stays in the records.`;
+      if (bal < 0) msg = `${u.name} still owes ${RM(-bal)} to the house. Remove them anyway? Their history stays in the records.`;
+      if (!confirm(msg)) return;
+      act(() => db.removeMember(me.id, group.id, uid));
+    };
     const addEmail = async () => {
       const res = await db.addByEmail(me.id, group.id, inviteEmail, inviteMoveIn || undefined);
       if (fail(res)) return;

@@ -135,6 +135,18 @@ label { font-size: 14px; color: var(--muted); display: block; margin-top: 6px; }
 
 .barchart { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
 
+/* ---------- charts (recharts) ---------- */
+.chartbox { width: 100%; margin: 10px 0 4px; }
+.chartbox svg { overflow: visible; }
+.chart-tip {
+  background: #fff; border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 10px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  font-size: 13px;
+}
+.chart-tip .strong { font-weight: 600; color: var(--text); margin-bottom: 2px; }
+.tag-btn { display: inline-flex; align-items: center; gap: 6px; flex: 0 1 auto; }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+
 .groupbar {
   display: flex; align-items: center; gap: 8px;
   padding: 8px 16px; border-bottom: 1px solid var(--border);

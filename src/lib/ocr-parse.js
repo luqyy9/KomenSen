@@ -100,9 +100,89 @@ function extractItems(lines) {
 }
 
 export function parseReceipt(ocr) {
-  if (!ocr || (!ocr.lines && typeof ocr.text !== 'string' && typeof ocr !== 'string')) {
-    return { unreadable: true, reason: 'No OCR text.' };
+  return parseReceiptOfType(ocr, 'restaurant');
+}
+
+// Utility bills (TNB/eletrik, water, telecom, etc.): a provider name, one
+// amount due, maybe a due date — no per-item lines. Parsed into a single-line
+// "bill" shape the review screen understands.
+export function parseUtilityBill(ocr) {
+  const base = extractLinesAndConfidence(ocr);
+  if (!base) return { unreadable: true, reason: 'No OCR text.' };
+  const { lines, avgConfidence } = base;
+
+  // Amount due: "Jumlah Perlu Dibayar RM 296.90", "JUMLAH TAGIHAN", "AMOUNT DUE",
+  // "Amaun Tertunggak" — first match wins; later repeats are the same figure.
+  const DUE_PATTERNS = /(JUMLAH\s*PERLU\s*DIBAYAR|JUMLAH\s*TAGIHAN|AMOUNT\s*DUE|AMAUN\s*TERTUNGGAK|JUMLAH\s*TERHUTANG|TUNGGA?KAN)/i;
+  let totalSen = null;
+  let merchant = '';
+  for (const line of lines) {
+    if (totalSen == null && DUE_PATTERNS.test(line)) {
+      const amount = amountInLine(line);
+      if (amount != null && amount > 0) { totalSen = amount; continue; }
+    }
   }
+  // Fallback: a standalone amount next to an "Amaun"/"Amaun (RM)" label, or the
+  // largest plausible amount line (bills repeat the due figure several times,
+  // and duplicates survive OCR noise better than one-off numbers).
+  if (totalSen == null) {
+    const amounts = [];
+    for (const line of lines) {
+      const m = line.match(/(?:RM)?\s*(\d{2,4}[.,]\d{2})\s*$/);
+      if (m) amounts.push(toSen(m[1]));
+    }
+    if (amounts.length >= 2) {
+      // Most-repeated amount, ties broken by largest.
+      const counts = {};
+      amounts.forEach((a) => (counts[a] = (counts[a] || 0) + 1));
+      totalSen = Object.entries(counts).sort((a, b) => b[1] - a[1] || b[0] - a[0])[0][0];
+    }
+  }
+
+  // Provider: first readable line that isn't numbers/labels — TNB bills lead
+  // with "TENAGA NASIONAL BERHAD"; water: "PENGURUSAN ASET..." etc.
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t || t.length < 4 || /\d/.test(t)) continue;
+    if (/(BILL|INVOIS|CUKAI|NOTIS|INVOICE|STATEMENT|ELEKTRIK|DAN)/i.test(t) && t.length < 25) continue;
+    merchant = t;
+    break;
+  }
+  if (!merchant) {
+    const tnb = lines.find((l) => /TENAGA|TNB|NASIONAL/i.test(l));
+    if (tnb) merchant = tnb;
+  }
+
+  const date = (lines.map(pickDate).find(Boolean)) || null;
+
+  if (totalSen == null) {
+    return { unreadable: true, reason: 'No amount due could be read from this bill.' };
+  }
+  if (avgConfidence < 0.3) {
+    return { unreadable: true, reason: 'The image may be too blurry — text confidence is low.' };
+  }
+
+  // Represent the bill as a single line item so the existing review/split flow
+  // works unchanged: the whole bill is split among housemates.
+  const bill = {
+    merchant: merchant || 'Utility bill',
+    date,
+    items: [{ name: merchant ? merchant + ' bill' : 'Utility bill', qty: 1, unitSen: totalSen }],
+    subtotalSen: totalSen,
+    taxSen: null,
+    serviceSen: null,
+    discountSen: null,
+    roundingSen: null,
+    totalSen,
+    confidence: avgConfidence,
+    unreadable: false,
+    type: 'utility',
+  };
+  return bill;
+}
+
+function extractLinesAndConfidence(ocr) {
+  if (!ocr || (!ocr.lines && typeof ocr.text !== 'string' && typeof ocr !== 'string')) return null;
   let rawLines;
   if (Array.isArray(ocr.lines)) {
     rawLines = ocr.lines.map((l) => String(l.text || ''));
@@ -112,9 +192,16 @@ export function parseReceipt(ocr) {
   const confidences = Array.isArray(ocr.lines) && ocr.lines.length
     ? ocr.lines.map((l) => (typeof l.confidence === 'number' ? l.confidence : 1))
     : [typeof ocr.confidence === 'number' ? ocr.confidence : 1];
-  const avgConfidence = confidences.reduce((a, b) => a + b, 0) / confidences.length;
+  return {
+    lines: rawLines.map((s) => s.trim()),
+    avgConfidence: confidences.reduce((a, b) => a + b, 0) / confidences.length,
+  };
+}
 
-  const lines = rawLines.map((s) => s.trim());
+export function parseReceiptOfType(ocr) {
+  const base = extractLinesAndConfidence(ocr);
+  if (!base) return { unreadable: true, reason: 'No OCR text.' };
+  const { lines, avgConfidence } = base;
   const charges = { subtotalSen: null, taxSen: null, serviceSen: null, discountSen: null, roundingSen: null, totalSen: null };
 
   for (const line of lines) {

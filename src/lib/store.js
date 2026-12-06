@@ -72,7 +72,35 @@ export function computeSettlements(bal) {
 
 // ---------- receipts ----------
 
-// Item claims + prorated extras (delivery/packaging/tax), among claimers.
+// Split a signed charge (tax, service, discount, rounding) across members in
+// proportion to their item subtotals, with largest-remainder distribution so
+// the parts always sum to the charge exactly. Members with no items get 0.
+export function prorateCharge(chargeSen, itemSub, memberIds) {
+  const out = {};
+  memberIds.forEach((m) => (out[m] = 0));
+  const totalItemSub = memberIds.reduce((a, m) => a + itemSub[m], 0);
+  if (chargeSen === 0 || totalItemSub === 0) return out;
+  memberIds.forEach((m) => (out[m] = Math.floor((chargeSen * itemSub[m]) / totalItemSub)));
+  let left = chargeSen - memberIds.reduce((a, m) => a + out[m], 0);
+  if (left > 0) {
+    const rem = memberIds
+      .map((m) => ({ m, r: (chargeSen * itemSub[m]) % totalItemSub }))
+      .sort((a, b) => b.r - a.r);
+    for (let k = 0; k < left; k++) out[rem[k % memberIds.length].m] += 1;
+  } else if (left < 0) {
+    // Negative remainder (discount larger than the floored parts): take the
+    // extra sen back from the smallest remainders first.
+    const rem = memberIds
+      .map((m) => ({ m, r: (chargeSen * itemSub[m]) % totalItemSub }))
+      .sort((a, b) => a.r - b.r);
+    for (let k = 0; k < -left; k++) out[rem[k % memberIds.length].m] -= 1;
+  }
+  return out;
+}
+
+// Item claims + prorated charges. Positive charges (delivery, packaging, tax,
+// service, rounding) are added; discount is subtracted. Shares always sum
+// exactly to receiptTotal(receipt).
 export function computeReceiptSharesFor(receipt, memberIds) {
   const itemSub = {};
   memberIds.forEach((m) => (itemSub[m] = 0));
@@ -81,7 +109,10 @@ export function computeReceiptSharesFor(receipt, memberIds) {
     if (claimers.length === 0) return;
     const amt = it.qty * it.unitSen;
     let per;
-    if (receipt.sharedMode === 'custom' && receipt.customShares) {
+    if (it.customAmounts && claimers.length > 1) {
+      // Per-item custom amounts (sen) take precedence over sharedMode.
+      per = claimers.map((c) => it.customAmounts[c] || 0);
+    } else if (receipt.sharedMode === 'custom' && receipt.customShares) {
       const ws = claimers.map((c) => receipt.customShares[c] || 1);
       per = splitByWeights(amt, ws);
     } else if (claimers.length > 1) {
@@ -91,28 +122,30 @@ export function computeReceiptSharesFor(receipt, memberIds) {
     }
     claimers.forEach((c, idx) => (itemSub[c] += per[idx]));
   });
-  const extras = (receipt.deliverySen || 0) + (receipt.packagingSen || 0) + (receipt.taxSen || 0);
+  const charges = (receipt.deliverySen || 0) + (receipt.packagingSen || 0) + (receipt.taxSen || 0)
+    + (receipt.serviceSen || 0) + (receipt.roundingSen || 0) - (receipt.discountSen || 0);
   const totalItemSub = memberIds.reduce((a, m) => a + itemSub[m], 0);
   const shares = {};
   if (totalItemSub === 0) {
     memberIds.forEach((m) => (shares[m] = 0));
-    return { shares, itemSub, extras, unclaimed: receipt.items.filter((it) => !(it.claimedBy || []).length) };
+    return { shares, itemSub, extras: charges, unclaimed: receipt.items.filter((it) => !(it.claimedBy || []).length) };
   }
   memberIds.forEach((m) => {
-    shares[m] = itemSub[m] + Math.floor((extras * itemSub[m]) / totalItemSub);
+    shares[m] = itemSub[m] + Math.floor((charges * itemSub[m]) / totalItemSub);
   });
-  let left = extras - memberIds.reduce((a, m) => a + (shares[m] - itemSub[m]), 0);
+  let left = charges - memberIds.reduce((a, m) => a + (shares[m] - itemSub[m]), 0);
   const rem = memberIds
-    .map((m) => ({ m, r: (extras * itemSub[m]) % totalItemSub }))
+    .map((m) => ({ m, r: (charges * itemSub[m]) % totalItemSub }))
     .sort((a, b) => b.r - a.r);
   for (let k = 0; k < left; k++) shares[rem[k % memberIds.length].m] += 1;
-  return { shares, itemSub, extras, unclaimed: receipt.items.filter((it) => !(it.claimedBy || []).length) };
+  return { shares, itemSub, extras: charges, unclaimed: receipt.items.filter((it) => !(it.claimedBy || []).length) };
 }
 
 export function receiptTotal(receipt) {
   return (
-    receipt.items.reduce((a, it) => a + it.qty * it.unitSen, 0) +
-    (receipt.deliverySen || 0) + (receipt.packagingSen || 0) + (receipt.taxSen || 0)
+    (receipt.items || []).reduce((a, it) => a + it.qty * it.unitSen, 0)
+    + (receipt.deliverySen || 0) + (receipt.packagingSen || 0) + (receipt.taxSen || 0)
+    + (receipt.serviceSen || 0) + (receipt.roundingSen || 0) - (receipt.discountSen || 0)
   );
 }
 
@@ -197,6 +230,100 @@ export function myMoneySummary(me, myGroups, activeGroup) {
   const safePerDay = Math.floor(safeSen / Math.max(1, daysLeft));
 
   return { myShares, mySpends, unrepaid, reserve, income, daysLeft, safeSen, safePerDay };
+}
+
+// ---------- My Money: analytics (active house) ----------
+
+// Totals for the logged-in user in one house. spent = my shares of posted
+// receipts/bills; paid = what I paid out of pocket; owed = negative balance
+// (I owe the house); receivable = positive balance (the house owes me).
+export function myHouseTotals(group, userId) {
+  const bal = balances(group);
+  let spent = 0;
+  let paid = 0;
+  group.receipts.filter((r) => r.posted).forEach((r) => {
+    spent += r.shares[userId] || 0;
+    if (r.paidBy === userId) paid += receiptTotal(r);
+  });
+  group.bills.filter((b) => b.posted).forEach((b) => {
+    spent += b.shares[userId] || 0;
+    if (b.paidBy === userId) paid += b.totalSen;
+  });
+  const mine = bal[userId] || 0;
+  return { spent, paid, iOwe: Math.max(0, -mine), owedToMe: Math.max(0, mine) };
+}
+
+// Every posted entry in a house as one spending record (a bill's category is
+// its type; a receipt's is its category field, defaulting to 'others').
+export function houseEntries(group) {
+  const entries = [];
+  group.bills.filter((b) => b.posted).forEach((b) => {
+    entries.push({ id: b.id, kind: 'bill', category: b.type, date: b.date, totalSen: b.totalSen, shares: b.shares || {}, paidBy: b.paidBy, source: b });
+  });
+  group.receipts.filter((r) => r.posted).forEach((r) => {
+    entries.push({ id: r.id, kind: 'receipt', category: r.category || 'others', date: r.date, totalSen: receiptTotal(r), shares: r.shares || {}, paidBy: r.paidBy, source: r });
+  });
+  return entries;
+}
+
+export function entryMySen(entry, userId) {
+  return (entry.shares[userId] || 0);
+}
+
+// Bucket entries for the spending-over-time chart. 'week' = last 7 days by
+// ISO date, 'month' = last 30 days, 'year' = last 12 calendar months.
+export function bucketByTime(entries, userId, mode) {
+  const now = new Date();
+  const buckets = [];
+  if (mode === 'year') {
+    for (let i = 11; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      buckets.push({ key: d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'), label: d.toLocaleString('en', { month: 'short' }), sen: 0 });
+    }
+  } else {
+    const days = mode === 'week' ? 7 : 30;
+    for (let i = days - 1; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+      const iso = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      buckets.push({ key: iso, label: mode === 'week' ? iso.slice(5) : String(d.getDate()), sen: 0 });
+    }
+  }
+  const byKey = {};
+  buckets.forEach((b) => (byKey[b.key] = b));
+  entries.forEach((e) => {
+    if (!e.date) return;
+    let key;
+    if (mode === 'year') key = e.date.slice(0, 7);
+    else if (e.date in byKey) key = e.date;
+    else return; // outside the window
+    if (!(key in byKey)) return;
+    byKey[key].sen += entryMySen(e, userId);
+  });
+  return buckets;
+}
+
+// Sum my spending per category for the donut chart, with drill-down support.
+export function sumByCategory(entries, userId) {
+  const out = {};
+  entries.forEach((e) => {
+    out[e.category] = (out[e.category] || 0) + entryMySen(e, userId);
+  });
+  return out;
+}
+
+// Who owes whom (from the greedy settlement matching) with the two-step
+// settlement flags folded in, for the money page's transfers card.
+export function houseTransfers(group) {
+  const bal = balances(group);
+  const transfers = computeSettlements(bal);
+  return transfers.map((t) => {
+    const rec = group.settlements.find((s) => s.from === t.from && s.to === t.to);
+    return {
+      ...t,
+      paidByDebtor: rec ? !!rec.paidByDebtor : false,
+      confirmedByCreditor: rec ? !!rec.confirmedByCreditor : false,
+    };
+  });
 }
 
 export function usageCompare(group, type) {

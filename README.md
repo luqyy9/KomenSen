@@ -17,8 +17,27 @@ npm run dev     # http://localhost:3000
 | `npm run lint` | Run oxlint |
 | `npm test` | Run the Vitest unit suite once |
 | `npm run test:watch` | Re-run tests on change |
+| `npm run test:rules` | Security-rules tests (Firestore emulator; auto-skips without it) |
+| `npm run migrate:receipts` | Additive receipt-schema migration (dry-run; `--apply` to write) |
 
 Requires Node.js **20.9 or newer** (Next.js 16 requirement).
+
+## Receipt OCR (PaddleOCR sidecar)
+
+Receipt scanning uses a self-hosted [ppu-paddle-ocr](https://github.com/PT-Perkasa-Pilar-Utama/ppu-paddle-ocr)
+REST service. The browser never talks to it directly — it uploads images to
+`/api/ocr` (a server-side Next.js route) which holds the credentials:
+
+```bash
+cp .env.example .env.local   # then edit values
+docker compose up -d         # starts the OCR sidecar on 127.0.0.1:8090
+npm run dev
+```
+
+`docker-compose.yml` binds the sidecar to localhost and sets a shared
+`OCR_SECRET_KEY`; the app reads `OCR_SERVICE_URL` / `OCR_SECRET_KEY` from
+`.env.local` (git-ignored). Blurry or unreadable receipts fall back to retry
+or manual entry in the app.
 
 ## Deploy on Vercel
 

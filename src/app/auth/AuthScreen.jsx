@@ -12,13 +12,23 @@ export default function AuthScreen({ onAuthed }) {
   const [password, setPassword] = useState('');
   const [photo, setPhoto] = useState('');
   const [error, setError] = useState('');
+  const [resetSent, setResetSent] = useState(false);
 
   const submit = async (e) => {
     e.preventDefault();
     setError('');
+    setResetSent(false);
     const res = mode === 'login' ? await db.login(email, password) : await db.signUp(name, email, password, photo);
     if (res.error) { setError(res.error); return; }
     onAuthed();
+  };
+
+  const sendReset = async () => {
+    setError('');
+    setResetSent(false);
+    const res = await db.resetPassword(email);
+    if (res.error) { setError(res.error); return; }
+    setResetSent(true);
   };
 
   const pickPhoto = (e) => {
@@ -56,9 +66,13 @@ export default function AuthScreen({ onAuthed }) {
           <label>Password</label>
           <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" />
           {error && <div className="error">{error}</div>}
+          {error && mode === 'login' && (
+            <button type="button" className="btn ghost" onClick={sendReset}>Forgot password? Send reset email</button>
+          )}
+          {resetSent && <div className="pos">Reset email sent — check your inbox (and spam folder).</div>}
           <button type="submit" className="btn big">{mode === 'login' ? 'Log in' : 'Create account'}</button>
         </form>
-        <button className="btn ghost" onClick={() => { setMode(mode === 'login' ? 'signup' : 'login'); setError(''); }}>
+        <button className="btn ghost" onClick={() => { setMode(mode === 'login' ? 'signup' : 'login'); setError(''); setResetSent(false); }}>
           {mode === 'login' ? 'New here? Sign up' : 'Already have an account? Log in'}
         </button>
         <p className="muted small">Accounts are synced to Firebase so you can log in from any device.</p>

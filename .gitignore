@@ -18,6 +18,10 @@ __pycache__
 *.pyc
 *.local
 
+# Next.js / TypeScript generated files
+next-env.d.ts
+*.tsbuildinfo
+
 # Test output
 test-results
 playwright-report

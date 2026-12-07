@@ -1,9 +1,18 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { RM, toSen, todayISO, daysUntil } from '../../lib/money.js';
 import * as db from '../../lib/db.js';
+import { auth } from '../../lib/firebase.js';
 import { computeBillShares, activeMembers, defaultSharers } from '../../lib/store.js';
+
+const BILL_TYPES = [
+  ['electricity', '⚡ Electricity'],
+  ['water', '💧 Water'],
+  ['wifi', '📶 Wi-Fi'],
+  ['rent', '🏠 Rent'],
+  ['fuel', '⛽ Car fuel'],
+];
 
 function newBill(group, me, type) {
   const today = todayISO();
@@ -34,10 +43,63 @@ function newBill(group, me, type) {
 
 export default function BillsTab({ me, group, refresh }) {
   const [draft, setDraft] = useState(null);
+  const [scan, setScan] = useState({ state: 'idle', reason: '' }); // idle | scanning | failed
+  const fileInput = useRef(null);
+  const scanType = useRef(null);
 
   const memberIds = activeMembers(group);
   const daysHome = group.daysHome || {};
   const userName = (id) => (db.getDB().users[id] || { name: '?' }).name + (id === me.id ? ' (me)' : '');
+
+  // Real OCR: upload a utility bill photo, prefill the draft from the scan.
+  const scanBill = async (type, file) => {
+    if (!file) return;
+    setScan({ state: 'scanning', reason: '' });
+    try {
+      // The OCR route is auth-gated: signed-in users only.
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) {
+        setScan({ state: 'failed', reason: 'Please sign in to scan bills.' });
+        return;
+      }
+      const form = new FormData();
+      form.append('file', file);
+      form.append('type', 'utility');
+      const res = await fetch('/api/ocr', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token },
+        body: form,
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setScan({ state: 'failed', reason: json.error || 'OCR failed.' });
+        return;
+      }
+      const { parsed } = json;
+      if (parsed.unreadable) {
+        setScan({ state: 'failed', reason: parsed.reason || 'Could not read this bill.' });
+        return;
+      }
+      setDraft((d) => {
+        const base = d || newBill(group, me, type);
+        return {
+          ...base,
+          totalSen: parsed.totalSen != null ? parsed.totalSen : base.totalSen,
+          date: parsed.date || base.date,
+          ocrConfidence: parsed.confidence ?? null,
+        };
+      });
+      setScan({ state: 'idle', reason: '' });
+    } catch {
+      setScan({ state: 'failed', reason: 'Could not reach the app server. Is it running?' });
+    }
+  };
+
+  const startScan = (type) => {
+    scanType.current = type;
+    setDraft(newBill(group, me, type));
+    fileInput.current?.click();
+  };
 
   const startNew = (type) => setDraft(newBill(group, me, type));
 
@@ -46,13 +108,27 @@ export default function BillsTab({ me, group, refresh }) {
       <div>
         <h2>Bills</h2>
         <div className="row btnrow wrap">
-          <button className="btn big" onClick={() => startNew('electricity')}>⚡ Electricity</button>
-          <button className="btn big" onClick={() => startNew('water')}>💧 Water</button>
-          <button className="btn big" onClick={() => startNew('wifi')}>📶 Wi-Fi</button>
-          <button className="btn big" onClick={() => startNew('rent')}>🏠 Rent</button>
-          <button className="btn big" onClick={() => startNew('fuel')}>⛽ Car fuel</button>
+          {BILL_TYPES.map(([type, label]) => (
+            <React.Fragment key={type}>
+              <button className="btn big" onClick={() => startScan(type)}>{label}</button>
+            </React.Fragment>
+          ))}
         </div>
-        <p className="muted small">Uploading a bill photo/PDF is simulated with sample OCR values — edit anything.</p>
+        <input ref={fileInput} type="file" accept="image/*" hidden
+          onChange={(e) => { scanBill(scanType.current, e.target.files[0]); e.target.value = ''; }} />
+
+        {scan.state === 'scanning' && <p className="muted small">Scanning bill… (real OCR, can take a minute)</p>}
+        {scan.state === 'failed' && (
+          <div className="card">
+            <div className="error">{scan.reason}</div>
+            <div className="row btnrow">
+              <button className="btn small" onClick={() => fileInput.current?.click()}>🔁 Retry with another image</button>
+              <button className="btn ghost small" onClick={() => { setDraft(newBill(group, me, scanType.current)); setScan({ state: 'idle', reason: '' }); }}>✍ Enter manually</button>
+            </div>
+          </div>
+        )}
+
+        <p className="muted small">Pick a category, then snap or upload the bill — OCR reads the amount due and prefills the draft. You can also type values in manually.</p>
 
         <h3>Posted bills</h3>
         {group.bills.filter((b) => b.posted).length === 0 && <p className="muted small">None yet.</p>}

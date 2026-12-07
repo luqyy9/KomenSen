@@ -2,7 +2,7 @@
 // forwards it to the PaddleOCR sidecar (docker-compose.yml) and returns parsed
 // receipt data. The sidecar URL and secret live in server env vars only.
 import { NextResponse } from 'next/server';
-import { parseReceipt, computeMismatch } from '../../../lib/ocr-parse.js';
+import { parseReceipt, parseUtilityBill, computeMismatch } from '../../../lib/ocr-parse.js';
 import { verifyFirebaseIdToken } from '../../../lib/token-verify.js';
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB, same as the sidecar default
@@ -36,6 +36,9 @@ export async function POST(request) {
   if (!file || typeof file === 'string') {
     return NextResponse.json({ error: 'No receipt image received.' }, { status: 400 });
   }
+  // Optional: the client tells us what kind of document this is, because a
+  // utility bill and a restaurant receipt need completely different parsing.
+  const docType = body.get('type') === 'utility' ? 'utility' : 'restaurant';
   if (file.size > MAX_UPLOAD_BYTES) {
     return NextResponse.json({ error: 'Image is larger than 10 MB.' }, { status: 413 });
   }
@@ -49,13 +52,26 @@ export async function POST(request) {
       method: 'POST',
       headers: secret ? { Authorization: 'Bearer ' + secret } : {},
       body: file,
+      signal: AbortSignal.timeout(120_000), // OCR on CPU can be slow; don't cut it off mid-scan
     });
-  } catch {
-    return NextResponse.json({ error: 'Could not reach the OCR service. Is it running? (docker compose up -d)' }, { status: 502 });
+  } catch (e) {
+    const timedOut = e?.name === 'TimeoutError';
+    return NextResponse.json(
+      { error: timedOut ? 'OCR took too long (over 2 minutes). Try a smaller or clearer image.' : 'Could not reach the OCR service. Is it running? (see scripts/ocr-sidecar)' },
+      { status: 502 },
+    );
   }
 
   if (!ocrRes.ok) {
-    return NextResponse.json({ error: 'The OCR service rejected the image.' }, { status: 502 });
+    let detail = '';
+    try {
+      const j = await ocrRes.json();
+      detail = j.detail || j.error || '';
+    } catch { /* body wasn't JSON */ }
+    return NextResponse.json(
+      { error: 'The OCR service rejected the image' + (detail ? ': ' + detail : '.') },
+      { status: 502 },
+    );
   }
 
   let ocrJson;
@@ -67,7 +83,8 @@ export async function POST(request) {
 
   // sidecar envelope: { status, data: { text, lines, confidence } }
   const data = ocrJson.data || ocrJson;
-  const parsed = parseReceipt({ lines: data.lines, text: data.text, confidence: data.confidence });
+  const raw = { lines: data.lines, text: data.text, confidence: data.confidence };
+  const parsed = docType === 'utility' ? parseUtilityBill(raw) : parseReceipt(raw);
   const mismatch = parsed.unreadable ? null : computeMismatch(parsed);
   return NextResponse.json({ parsed, mismatch });
 }

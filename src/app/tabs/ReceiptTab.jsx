@@ -10,7 +10,7 @@ function newItem() {
   return { id: 'i' + Math.random().toString(36).slice(2, 7), name: 'New item', qty: 1, unitSen: 0, claimedBy: [] };
 }
 
-function newReceipt(group, me, parsed) {
+function newReceipt(group, me, parsed, docType) {
   // From OCR when available, otherwise a blank manual draft.
   const fromOcr = parsed && !parsed.unreadable;
   return {
@@ -29,6 +29,7 @@ function newReceipt(group, me, parsed) {
     discountSen: fromOcr ? (parsed.discountSen || 0) : 0,
     roundingSen: fromOcr ? (parsed.roundingSen || 0) : 0,
     source: fromOcr ? 'ocr' : 'manual',
+    type: docType || 'restaurant',
     ocrConfidence: fromOcr ? parsed.confidence : null,
     sharedMode: 'equal',
     customShares: {},
@@ -53,6 +54,7 @@ export default function ReceiptTab({ me, group, refresh }) {
   const [ocrState, setOcrState] = useState('idle'); // idle | scanning | failed
   const [ocrReason, setOcrReason] = useState('');
   const [statedTotalSen, setStatedTotalSen] = useState(null); // OCR total, for the mismatch warning
+  const [docType, setDocType] = useState('restaurant'); // restaurant | utility
   const fileInput = useRef(null);
   const cameraInput = useRef(null);
 
@@ -75,6 +77,7 @@ export default function ReceiptTab({ me, group, refresh }) {
       }
       const form = new FormData();
       form.append('file', file);
+      form.append('type', docType);
       const res = await fetch('/api/ocr', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + token },
@@ -93,7 +96,7 @@ export default function ReceiptTab({ me, group, refresh }) {
         return;
       }
       setStatedTotalSen(parsed.totalSen != null ? parsed.totalSen : mismatch ? mismatch.totalSen : null);
-      setDraft(newReceipt(group, me, parsed));
+      setDraft(newReceipt(group, me, parsed, docType));
       setStep('review');
       setOcrState('idle');
     } catch {
@@ -105,7 +108,7 @@ export default function ReceiptTab({ me, group, refresh }) {
   const startManual = () => {
     setError('');
     setStatedTotalSen(null);
-    setDraft(newReceipt(group, me, null));
+    setDraft(newReceipt(group, me, null, docType));
     setStep('review');
     setOcrState('idle');
   };
@@ -114,6 +117,17 @@ export default function ReceiptTab({ me, group, refresh }) {
     return (
       <div>
         <h2>Receipt</h2>
+        <div className="row btnrow">
+          <button className={'btn pick' + (docType === 'restaurant' ? ' selected' : '')}
+            onClick={() => setDocType('restaurant')}>🍽 Restaurant / shop</button>
+          <button className={'btn pick' + (docType === 'utility' ? ' selected' : '')}
+            onClick={() => setDocType('utility')}>💡 Utility bill</button>
+        </div>
+        <p className="muted small">
+          {docType === 'restaurant'
+            ? 'Restaurant receipts: items, tax and charges are read line by line.'
+            : 'Utility bills (TNB, water, internet): the amount due is read and split as one bill.'}
+        </p>
         <input ref={fileInput} type="file" accept="image/*" hidden onChange={(e) => scan(e.target.files[0])} />
         <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => scan(e.target.files[0])} />
         <button className="btn big" onClick={() => cameraInput.current?.click()}>📷 Take receipt photo</button>
@@ -196,7 +210,7 @@ export default function ReceiptTab({ me, group, refresh }) {
       <div>
         <h2>Receipt — check the scan</h2>
         <div className="card">
-          <label>Merchant {draft.source === 'ocr' ? '(OCR)' : ''}</label>
+          <label>Merchant {draft.source === 'ocr' ? (draft.type === 'utility' ? '(utility bill, OCR)' : '(OCR)') : ''}</label>
           <input value={draft.merchant} onChange={(e) => setDraftField('merchant', e.target.value)} />
           <label>Date</label>
           <input type="date" value={draft.date} onChange={(e) => setDraftField('date', e.target.value)} />

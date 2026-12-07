@@ -87,17 +87,18 @@ export default function MoneyTab({ me, group, groups, refresh }) {
   const setIncome = async (v) => { await db.updateUser(me.id, { income: toSen(v) }); refresh(); };
 
   // Mark a transfer paid (debtor) / confirmed (creditor) — same two-step flow
-  // as the Settle tab; both flags true settle the debt and update balances.
-  const setFlag = async (t, field) => {
+  // as the Settle tab; only the current transfer's from/to/amountSen is sent
+  // and a confirmed payment folds into balances on refresh.
+  const markPaid = async (t) => {
     setBusy(true);
-    const g = await db.getGroup(group.id);
-    let rec = g.settlements.find((s) => s.from === t.from && s.to === t.to);
-    if (!rec) {
-      rec = { id: db.uid('s_'), from: t.from, to: t.to, amountSen: t.amountSen, paidByDebtor: false, confirmedByCreditor: false };
-      g.settlements.push(rec);
-    }
-    rec[field] = true;
-    await db.saveGroup(g);
+    await db.markTransferPaid(group.id, { from: t.from, to: t.to, amountSen: t.amountSen });
+    setBusy(false);
+    refresh();
+  };
+
+  const confirm = async (t) => {
+    setBusy(true);
+    await db.confirmTransfer(group.id, { from: t.from, to: t.to, amountSen: t.amountSen });
     setBusy(false);
     refresh();
   };
@@ -275,12 +276,12 @@ export default function MoneyTab({ me, group, groups, refresh }) {
             </div>
             <div className="row btnrow">
               <button className={'btn pick' + (t.paidByDebtor ? ' selected' : '')}
-                onClick={() => setFlag(t, 'paidByDebtor')}
+                onClick={() => markPaid(t)}
                 disabled={t.paidByDebtor || !mine}>
                 {t.from === me.id ? 'Mark paid' : 'Debtor taps "Mark paid"'}
               </button>
               <button className={'btn pick' + (t.confirmedByCreditor ? ' selected' : '')}
-                onClick={() => setFlag(t, 'confirmedByCreditor')}
+                onClick={() => confirm(t)}
                 disabled={!t.paidByDebtor || t.confirmedByCreditor || !mine}>
                 {t.to === me.id ? 'Confirm' : 'Creditor taps "Confirm"'}
               </button>

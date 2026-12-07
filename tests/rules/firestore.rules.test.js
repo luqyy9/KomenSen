@@ -410,6 +410,32 @@ describe.skipIf(!up || !rulesLoaded)('self-leave (a member leaving a house)', ()
     );
   });
 
+  it('a departing admin cannot keep their own admin flag (adminIds unchanged)', async () => {
+    await ensureUserC();
+    await doSeed({
+      members: [
+        { userId: 'a', role: 'admin', moveIn: '2026-01-01', moveOut: null },
+        { userId: 'b', role: 'member', moveIn: '2026-01-01', moveOut: null },
+        { userId: 'c', role: 'admin', moveIn: '2026-01-01', moveOut: null },
+      ],
+      activeMemberIds: ['a', 'b', 'c'],
+      adminIds: ['a', 'c'],
+    });
+    const db = testEnv.authenticatedContext('autha').firestore();
+    await assertFails(
+      db.doc('groups/g1').update({
+        members: [
+          { userId: 'a', role: 'member', moveIn: '2026-01-01', moveOut: '2026-02-01' },
+          { userId: 'b', role: 'member', moveIn: '2026-01-01', moveOut: null },
+          { userId: 'c', role: 'admin', moveIn: '2026-01-01', moveOut: null },
+        ],
+        activeMemberIds: ['b', 'c'],
+        formerMemberIds: ['a'],
+        adminIds: ['a', 'c'],
+      })
+    );
+  });
+
   it('a member cannot strand the house adminless via the leave shape (adminIds emptied)', async () => {
     await doSeed();
     const db = testEnv.authenticatedContext('authb').firestore();

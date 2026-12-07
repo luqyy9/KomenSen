@@ -71,13 +71,15 @@ service cloud.firestore {
 
     // A member leaving the house themselves. The membership arrays are
     // validated exactly: activeMemberIds loses exactly the caller,
-    // formerMemberIds gains exactly the caller, adminIds may only lose the
-    // caller's own flag (never anyone else's — a departing member must not
-    // strand the house adminless), the members list keeps its size, and
-    // only membership keys may change. Accepted trade-off: the contents of
-    // individual member records cannot be index-validated in rules, so the
-    // client shape (applyLeave) is the source of record structure — the
-    // same trust level as ledger fields.
+    // formerMemberIds gains exactly the caller, the members list keeps its
+    // size, and only membership keys may change. adminIds may only lose the
+    // caller's own flag — never anyone else's, and a departing admin must
+    // drop their own (removedAdmin must be exactly their flag when they
+    // were an admin, exactly empty otherwise) — so a departure can never
+    // strand the house adminless nor leave a stale flag on a former member.
+    // Accepted trade-off: the contents of individual member records cannot
+    // be index-validated in rules, so the client shape (applyLeave) is the
+    // source of record structure — the same trust level as ledger fields.
     function selfLeave() {
       let removedActive = resource.data.activeMemberIds.toSet()
         .difference(request.resource.data.activeMemberIds.toSet());
@@ -101,6 +103,7 @@ service cloud.firestore {
         && removedFormer.size() == 0
         && addedAdmin.size() == 0
         && removedAdmin.hasOnly([currentUserId()])
+        && removedAdmin.size() == ((currentUserId() in resource.data.adminIds) ? 1 : 0)
         && request.resource.data.members.size() == resource.data.members.size()
         && !((currentUserId() in resource.data.adminIds)
           && resource.data.adminIds.size() == 1

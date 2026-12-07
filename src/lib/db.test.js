@@ -86,14 +86,15 @@ describe('profile provisioning', () => {
       });
     });
 
-    expect(user.id).toBe('Ugenerated-id');
-    expect(firestoreState.transactionGets).toEqual(['document']);
+    expect(user.id).toBe('U00001');
+    expect(firestoreState.transactionGets).toEqual(['document', 'document']);
     expect(firestoreState.transactionWrites).toEqual([
-      'users/Ugenerated-id',
-      'users/Ugenerated-id/private/profile',
+      'counters/userNo',
+      'users/U00001',
+      'users/U00001/private/profile',
       'userLookups/auth-1',
     ]);
-    expect(firestoreState.docs.get('userLookups/auth-1')).toEqual({ userId: 'Ugenerated-id' });
+    expect(firestoreState.docs.get('userLookups/auth-1')).toEqual({ userId: 'U00001' });
   });
 });
 

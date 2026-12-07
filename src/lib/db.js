@@ -88,11 +88,6 @@ function entityId(counterId, prefix, n) {
   return prefix + String(n).padStart(5, '0');
 }
 
-async function nextUserId() {
-  const n = await nextEntityNo('userNo');
-  return entityId('userNo', 'U', n);
-}
-
 async function nextGroupId() {
   const n = await nextEntityNo('groupNo');
   return entityId('groupNo', 'G', n);
@@ -210,7 +205,17 @@ async function profileByAuthUid(fbUser, profile = {}) {
       // authUid field). Trusting it would re-create an orphan profile, so only
       // reuse it when it looks like a proper entity id.
       const safeMapped = /^U\d{5}$/.test(mappedUserId || '') ? mappedUserId : null;
-      const reservedUserId = existingProfile ? existingUserId : safeMapped || await nextUserId();
+      let reservedUserId = existingProfile ? existingUserId : safeMapped;
+      if (!reservedUserId) {
+        // Reserve the next user number inside this transaction. A nested
+        // runTransaction here is not supported by the Firestore SDK, so the
+        // counter doc is read and written directly on this transaction.
+        const counterRef = doc(db, COUNTERS, 'userNo');
+        const counterSnap = await tx.get(counterRef);
+        const n = (counterSnap.exists() ? counterSnap.data().value : 0) + 1;
+        tx.set(counterRef, { value: n });
+        reservedUserId = entityId('userNo', 'U', n);
+      }
       if (!existingProfile) {
         existingProfile = {
           id: reservedUserId,

@@ -3,6 +3,7 @@
 import React, { useRef, useState } from 'react';
 import { RM, toSen } from '../../lib/money.js';
 import * as db from '../../lib/db.js';
+import { auth } from '../../lib/firebase.js';
 import { computeReceiptSharesFor, receiptTotal, activeMembers } from '../../lib/store.js';
 
 function newItem() {
@@ -66,9 +67,19 @@ export default function ReceiptTab({ me, group, refresh }) {
     setOcrState('scanning');
     setOcrReason('');
     try {
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) {
+        setOcrState('failed');
+        setOcrReason('Please sign in to scan receipts.');
+        return;
+      }
       const form = new FormData();
       form.append('file', file);
-      const res = await fetch('/api/ocr', { method: 'POST', body: form });
+      const res = await fetch('/api/ocr', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token },
+        body: form,
+      });
       const json = await res.json();
       if (!res.ok) {
         setOcrState('failed');

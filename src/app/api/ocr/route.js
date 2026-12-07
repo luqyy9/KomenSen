@@ -3,6 +3,7 @@
 // receipt data. The sidecar URL and secret live in server env vars only.
 import { NextResponse } from 'next/server';
 import { parseReceipt, computeMismatch } from '../../../lib/ocr-parse.js';
+import { verifyFirebaseIdToken } from '../../../lib/token-verify.js';
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB, same as the sidecar default
 
@@ -11,6 +12,18 @@ export async function POST(request) {
   const secret = process.env.OCR_SECRET_KEY;
   if (!serviceUrl) {
     return NextResponse.json({ error: 'OCR service is not configured (OCR_SERVICE_URL).' }, { status: 503 });
+  }
+
+  // Auth gate: the OCR sidecar is expensive, so only signed-in users may call it.
+  const authHeader = request.headers.get('authorization') || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
+  if (!token) {
+    return NextResponse.json({ error: 'Please sign in to scan receipts.' }, { status: 401 });
+  }
+  try {
+    await verifyFirebaseIdToken(token);
+  } catch {
+    return NextResponse.json({ error: 'Please sign in to scan receipts.' }, { status: 401 });
   }
 
   let body;

@@ -70,7 +70,7 @@ vi.mock('firebase/firestore', () => {
 
 import { createUserWithEmailAndPassword } from 'firebase/auth';
 import { getDoc } from 'firebase/firestore';
-import { confirmTransfer, markTransferPaid, signUp, watchUser } from './db.js';
+import { confirmTransfer, getProfile, markTransferPaid, signUp, watchUser } from './db.js';
 
 describe('profile provisioning', () => {
   beforeEach(() => {
@@ -95,6 +95,38 @@ describe('profile provisioning', () => {
       'userLookups/auth-1',
     ]);
     expect(firestoreState.docs.get('userLookups/auth-1')).toEqual({ userId: 'U00001' });
+  });
+});
+
+describe('getProfile', () => {
+  beforeEach(() => {
+    firestoreState.docs.clear();
+    firestoreState.transactionGets.length = 0;
+    firestoreState.transactionWrites.length = 0;
+  });
+
+  it('merges the public user doc and the private profile doc', async () => {
+    firestoreState.docs.set('users/u1', { id: 'u1', name: 'Aina' });
+    firestoreState.docs.set('users/u1/private/profile', {
+      income: 50000,
+      personalSpends: [{ id: 'p1', name: 'Coffee', sen: 1500, date: '2026-12-07' }],
+    });
+
+    const profile = await getProfile('u1');
+
+    expect(profile).toEqual({
+      id: 'u1',
+      name: 'Aina',
+      income: 50000,
+      personalSpends: [{ id: 'p1', name: 'Coffee', sen: 1500, date: '2026-12-07' }],
+    });
+  });
+
+  it('falls back to the default income and empty spends when docs are missing', async () => {
+    const profile = await getProfile('u404');
+
+    expect(profile.income).toBe(80000);
+    expect(profile.personalSpends).toEqual([]);
   });
 });
 

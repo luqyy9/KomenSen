@@ -287,6 +287,18 @@ export async function updateUser(userId, patch) {
   return merged;
 }
 
+// Reads the current profile straight from Firestore so the UI can refresh
+// after its own writes: the watchUser subscription only fires on auth
+// changes, so private-profile edits (income, personal spends) would stay
+// stale on screen without this re-fetch.
+export async function getProfile(userId) {
+  const [pub, priv] = await Promise.all([
+    getDoc(doc(db, USERS, userId)),
+    getDoc(userPrivateRef(userId)),
+  ]);
+  return mergeUser(pub.exists() ? pub.data() : {}, priv.exists() ? priv.data() : undefined);
+}
+
 // ---------- groups ----------
 
 function makeCode() {

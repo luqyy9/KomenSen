@@ -26,7 +26,13 @@ export default function Page() {
   const [me, setMe] = useState(undefined); // undefined = loading, null = logged out
   const [groups, setGroups] = useState([]);
 
-  const refresh = () => setVersion((v) => v + 1);
+  const refresh = () => {
+    setVersion((v) => v + 1);
+    // watchUser only fires on auth changes, so re-fetch the profile after our
+    // own writes (income, personal spends). The me?.id guard keeps the
+    // auth-callback path — where me is not yet set — safe.
+    if (me?.id) db.getProfile(me.id).then(setMe).catch(() => {});
+  };
 
   useEffect(() => db.watchUser((u) => { setMe(u); refresh(); }), []);
 

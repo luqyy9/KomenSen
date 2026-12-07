@@ -58,6 +58,7 @@ export default function Home({ me, group, groups, refresh, go, bal }) {
         <div className="row"><span>Days left</span><span>{sum.daysLeft}</span></div>
       </div>
 
+      <button className="btn big" onClick={() => go('receipt')}>+ Split a receipt</button>
       <button className="btn big" onClick={() => go('bills')}>+ Add a bill</button>
       <button className="btn big" onClick={() => go('settle')}>Settle up</button>
       <button className="btn ghost big" onClick={leave}>Leave this house</button>

@@ -7,12 +7,14 @@ import { RM } from '../lib/money.js';
 import AuthScreen from './auth/AuthScreen.jsx';
 import GroupsScreen from './groups/GroupsScreen.jsx';
 import Home from './tabs/Home.jsx';
+import ReceiptTab from './tabs/ReceiptTab.jsx';
 import BillsTab from './tabs/BillsTab.jsx';
 import SettleTab from './tabs/SettleTab.jsx';
 import MoneyTab from './tabs/MoneyTab.jsx';
 
 const TABS = [
   ['home', 'Home'],
+  ['receipt', 'Receipt'],
   ['bills', 'Bills'],
   ['settle', 'Settle'],
   ['money', 'My Money'],
@@ -112,6 +114,7 @@ export default function Page() {
       <main className="view">
         {tab === 'groups' && <GroupsScreen me={me} refresh={refresh} currentGroupId={group.id} onSwitch={switchGroup} />}
         {tab === 'home' && <Home {...ctx} bal={bal} />}
+        {tab === 'receipt' && <ReceiptTab {...ctx} />}
         {tab === 'bills' && <BillsTab {...ctx} />}
         {tab === 'settle' && <SettleTab {...ctx} bal={bal} />}
         {tab === 'money' && <MoneyTab {...ctx} />}

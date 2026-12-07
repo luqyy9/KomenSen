@@ -1,10 +1,9 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import { useState } from 'react';
 import { RM, toSen, todayISO, daysUntil } from '../../lib/money.js';
 import * as db from '../../lib/db.js';
-import { auth } from '../../lib/firebase.js';
-import { computeBillShares, activeMembers, defaultSharers } from '../../lib/store.js';
+import { computeBillShares, activeMembers, defaultSharers, receiptTotal } from '../../lib/store.js';
 
 const BILL_TYPES = [
   ['electricity', '⚡ Electricity'],
@@ -42,13 +41,21 @@ function newBill(group, me, type) {
 }
 
 // Per bill type: the Receipt page's featured card layout — headline row
-// (type + total), "Paid by …" + date row, one share row per member — repeated
-// for every posted bill of this type, with payment status and the type's
-// receipt insertion point (photo → OCR → draft). Reads the same group.bills
-// fields (totalSen, paidBy, date, shares) — no separate stored data.
-function BillTypeBlock({ label, type, group, userName, onInsertReceipt }) {
+// (type + total), "Paid by …" + date row, one share row per member — for every
+// posted bill of this type plus the receipts inserted on the Receipt page for
+// this type. Display-only: uploading/attaching pictures happens solely on the
+// Receipt page; both read the same group data — no separate stored data.
+// Receipts inserted on the Receipt page are typed 'restaurant' or 'utility'
+// (its utility scan covers TNB / water / internet), so utility receipts sync
+// into the utility bill-type blocks below.
+const RECEIPT_TYPES = ['electricity', 'water', 'wifi'];
+
+function BillTypeBlock({ label, type, group, userName, receiptLabel }) {
   const posted = group.bills.filter((b) => b.type === type && b.posted);
   const pending = group.bills.filter((b) => b.type === type && !b.posted);
+  const receipts = (group.receipts || []).filter(
+    (r) => r.posted && r.type === 'utility' && RECEIPT_TYPES.includes(type),
+  );
   return (
     <div className="card">
       <div className="row"><strong>{label}</strong><span>{posted.length} posted</span></div>
@@ -56,7 +63,7 @@ function BillTypeBlock({ label, type, group, userName, onInsertReceipt }) {
         <span>{pending.length} pending</span>
         <span className={posted.length ? 'pos' : ''}>{posted.length ? '✅ Paid' : '⏳ Not paid yet'}</span>
       </div>
-      {posted.length === 0 && <p className="muted small">None yet.</p>}
+      {posted.length === 0 && receipts.length === 0 && <p className="muted small">None yet.</p>}
       {posted.map((b) => (
         <div key={b.id} className="card">
           <div className="row"><strong>{label}</strong><span>{RM(b.totalSen)}</span></div>
@@ -66,72 +73,29 @@ function BillTypeBlock({ label, type, group, userName, onInsertReceipt }) {
           ))}
         </div>
       ))}
-      <div className="row btnrow">
-        <button className="btn small" onClick={() => onInsertReceipt(type)}>📷 Insert receipt</button>
-      </div>
+      {receipts.map((r) => (
+        <div key={r.id} className="card">
+          <div className="row"><strong>{receiptLabel(r)}</strong><span>{RM(receiptTotal(r))}</span></div>
+          <div className="row muted small"><span>Paid by {userName(r.paidBy)}</span><span>{r.date}</span></div>
+          {Object.keys(r.shares || {}).map((m) => (
+            <div key={m} className="row small"><span>{userName(m)}</span><span>{RM(r.shares[m] || 0)}</span></div>
+          ))}
+        </div>
+      ))}
     </div>
   );
 }
 
 export default function BillsTab({ me, group, refresh }) {
   const [draft, setDraft] = useState(null);
-  const [scan, setScan] = useState({ state: 'idle', reason: '' }); // idle | scanning | failed
-  const fileInput = useRef(null);
-  const scanType = useRef(null);
 
   const memberIds = activeMembers(group);
   const daysHome = group.daysHome || {};
   const userName = (id) => (db.getDB().users[id] || { name: '?' }).name + (id === me.id ? ' (me)' : '');
 
-  // Real OCR: upload a utility bill photo, prefill the draft from the scan.
-  const scanBill = async (type, file) => {
-    if (!file) return;
-    setScan({ state: 'scanning', reason: '' });
-    try {
-      // The OCR route is auth-gated: signed-in users only.
-      const token = await auth.currentUser?.getIdToken();
-      if (!token) {
-        setScan({ state: 'failed', reason: 'Please sign in to scan bills.' });
-        return;
-      }
-      const form = new FormData();
-      form.append('file', file);
-      form.append('type', 'utility');
-      const res = await fetch('/api/ocr', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + token },
-        body: form,
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setScan({ state: 'failed', reason: json.error || 'OCR failed.' });
-        return;
-      }
-      const { parsed } = json;
-      if (parsed.unreadable) {
-        setScan({ state: 'failed', reason: parsed.reason || 'Could not read this bill.' });
-        return;
-      }
-      setDraft((d) => {
-        const base = d || newBill(group, me, type);
-        return {
-          ...base,
-          totalSen: parsed.totalSen != null ? parsed.totalSen : base.totalSen,
-          date: parsed.date || base.date,
-          ocrConfidence: parsed.confidence ?? null,
-        };
-      });
-      setScan({ state: 'idle', reason: '' });
-    } catch {
-      setScan({ state: 'failed', reason: 'Could not reach the app server. Is it running?' });
-    }
-  };
-
-  const startScan = (type) => {
-    scanType.current = type;
-    setDraft(newBill(group, me, type));
-    fileInput.current?.click();
-  };
+  // Receipts inserted on the Receipt page appear here too (same group data),
+  // with the merchant as the featured headline like the Receipt page shows.
+  const receiptLabel = (r) => r.merchant || 'Receipt';
 
   const startNew = (type) => setDraft(newBill(group, me, type));
 
@@ -141,31 +105,16 @@ export default function BillsTab({ me, group, refresh }) {
         <h2>Bills</h2>
         <div className="row btnrow wrap">
           {BILL_TYPES.map(([type, label]) => (
-            <React.Fragment key={type}>
-              <button className="btn big" onClick={() => startScan(type)}>{label}</button>
-            </React.Fragment>
+            <button key={type} className="btn big" onClick={() => startNew(type)}>{label}</button>
           ))}
         </div>
 
         {BILL_TYPES.map(([type, label]) => (
           <BillTypeBlock key={type} label={label} type={type} group={group}
-            userName={userName} onInsertReceipt={startScan} />
+            userName={userName} receiptLabel={receiptLabel} />
         ))}
-        <input ref={fileInput} type="file" accept="image/*" hidden
-          onChange={(e) => { scanBill(scanType.current, e.target.files[0]); e.target.value = ''; }} />
 
-        {scan.state === 'scanning' && <p className="muted small">Scanning bill… (real OCR, can take a minute)</p>}
-        {scan.state === 'failed' && (
-          <div className="card">
-            <div className="error">{scan.reason}</div>
-            <div className="row btnrow">
-              <button className="btn small" onClick={() => fileInput.current?.click()}>🔁 Retry with another image</button>
-              <button className="btn ghost small" onClick={() => { setDraft(newBill(group, me, scanType.current)); setScan({ state: 'idle', reason: '' }); }}>✍ Enter manually</button>
-            </div>
-          </div>
-        )}
-
-        <p className="muted small">Pick a category, then snap or upload the bill — OCR reads the amount due and prefills the draft. You can also type values in manually.</p>
+        <p className="muted small">To scan or attach a bill/receipt photo, use the Receipt tab — everything inserted there shows up here automatically.</p>
 
         <h3>Posted bills</h3>
         {group.bills.filter((b) => b.posted).length === 0 && <p className="muted small">None yet.</p>}

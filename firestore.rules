@@ -60,6 +60,55 @@ service cloud.firestore {
         ]));
     }
 
+    // True when this update removes the caller from the active list — the
+    // self-departure case. isAdmin() grants admins full write power, but an
+    // admin's own departure must go through selfLeave() instead, or its
+    // last-admin guard could be bypassed with a raw admin write.
+    function removesSelf() {
+      return currentUserId() in resource.data.activeMemberIds
+        && !(currentUserId() in request.resource.data.activeMemberIds);
+    }
+
+    // A member leaving the house themselves. The membership arrays are
+    // validated exactly: activeMemberIds loses exactly the caller,
+    // formerMemberIds gains exactly the caller, adminIds may only lose the
+    // caller's own flag (never anyone else's — a departing member must not
+    // strand the house adminless), the members list keeps its size, and
+    // only membership keys may change. Accepted trade-off: the contents of
+    // individual member records cannot be index-validated in rules, so the
+    // client shape (applyLeave) is the source of record structure — the
+    // same trust level as ledger fields.
+    function selfLeave() {
+      let removedActive = resource.data.activeMemberIds.toSet()
+        .difference(request.resource.data.activeMemberIds.toSet());
+      let addedActive = request.resource.data.activeMemberIds.toSet()
+        .difference(resource.data.activeMemberIds.toSet());
+      let addedFormer = request.resource.data.formerMemberIds.toSet()
+        .difference(resource.data.formerMemberIds.toSet());
+      let removedFormer = resource.data.formerMemberIds.toSet()
+        .difference(request.resource.data.formerMemberIds.toSet());
+      let addedAdmin = request.resource.data.adminIds.toSet()
+        .difference(resource.data.adminIds.toSet());
+      let removedAdmin = resource.data.adminIds.toSet()
+        .difference(request.resource.data.adminIds.toSet());
+      return canWrite()
+        && currentUserId() in resource.data.activeMemberIds
+        && removedActive.hasOnly([currentUserId()])
+        && removedActive.size() == 1
+        && addedActive.size() == 0
+        && addedFormer.hasOnly([currentUserId()])
+        && addedFormer.size() == 1
+        && removedFormer.size() == 0
+        && addedAdmin.size() == 0
+        && removedAdmin.hasOnly([currentUserId()])
+        && request.resource.data.members.size() == resource.data.members.size()
+        && !((currentUserId() in resource.data.adminIds)
+          && resource.data.adminIds.size() == 1
+          && resource.data.activeMemberIds.size() > 1)
+        && request.resource.data.diff(resource.data)
+             .affectedKeys().hasOnly(['members', 'activeMemberIds', 'formerMemberIds', 'adminIds']);
+    }
+
     match /userLookups/{uid} {
       allow get: if isSignedIn() && request.auth.uid == uid;
       allow list: if false;
@@ -97,7 +146,7 @@ service cloud.firestore {
         && currentUserId() in request.resource.data.activeMemberIds
         && currentUserId() in request.resource.data.adminIds
         && request.resource.data.formerMemberIds.size() == 0;
-      allow update: if memberUpdate() || isAdmin() || joinsNew();
+      allow update: if memberUpdate() || joinsNew() || (isAdmin() && !removesSelf()) || selfLeave();
       allow delete: if isAdmin();
     }
 

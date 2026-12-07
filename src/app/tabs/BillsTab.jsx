@@ -41,6 +41,38 @@ function newBill(group, me, type) {
   return { ...base, dueDate: today, repeatsMonthly: true };
 }
 
+// Per bill type: the Receipt page's featured card layout — headline row
+// (type + total), "Paid by …" + date row, one share row per member — repeated
+// for every posted bill of this type, with payment status and the type's
+// receipt insertion point (photo → OCR → draft). Reads the same group.bills
+// fields (totalSen, paidBy, date, shares) — no separate stored data.
+function BillTypeBlock({ label, type, group, userName, onInsertReceipt }) {
+  const posted = group.bills.filter((b) => b.type === type && b.posted);
+  const pending = group.bills.filter((b) => b.type === type && !b.posted);
+  return (
+    <div className="card">
+      <div className="row"><strong>{label}</strong><span>{posted.length} posted</span></div>
+      <div className="row muted small">
+        <span>{pending.length} pending</span>
+        <span className={posted.length ? 'pos' : ''}>{posted.length ? '✅ Paid' : '⏳ Not paid yet'}</span>
+      </div>
+      {posted.length === 0 && <p className="muted small">None yet.</p>}
+      {posted.map((b) => (
+        <div key={b.id} className="card">
+          <div className="row"><strong>{label}</strong><span>{RM(b.totalSen)}</span></div>
+          <div className="row muted small"><span>Paid by {userName(b.paidBy)}</span><span>{b.date}</span></div>
+          {Object.keys(b.shares || {}).map((m) => (
+            <div key={m} className="row small"><span>{userName(m)}</span><span>{RM(b.shares[m] || 0)}</span></div>
+          ))}
+        </div>
+      ))}
+      <div className="row btnrow">
+        <button className="btn small" onClick={() => onInsertReceipt(type)}>📷 Insert receipt</button>
+      </div>
+    </div>
+  );
+}
+
 export default function BillsTab({ me, group, refresh }) {
   const [draft, setDraft] = useState(null);
   const [scan, setScan] = useState({ state: 'idle', reason: '' }); // idle | scanning | failed
@@ -114,6 +146,11 @@ export default function BillsTab({ me, group, refresh }) {
             </React.Fragment>
           ))}
         </div>
+
+        {BILL_TYPES.map(([type, label]) => (
+          <BillTypeBlock key={type} label={label} type={type} group={group}
+            userName={userName} onInsertReceipt={startScan} />
+        ))}
         <input ref={fileInput} type="file" accept="image/*" hidden
           onChange={(e) => { scanBill(scanType.current, e.target.files[0]); e.target.value = ''; }} />
 
@@ -182,7 +219,11 @@ export default function BillsTab({ me, group, refresh }) {
 
   const post = async () => {
     const g = await db.getGroup(group.id);
-    const b = { ...draft, totalSen: total, posted: true, shares };
+    // Record a share for EVERY member of the household (0 for non-sharers) so
+    // the distribution is saved and visible to all members, not just the payer.
+    const fullShares = {};
+    g.members.forEach((m) => (fullShares[m.userId] = shares[m.userId] || 0));
+    const b = { ...draft, totalSen: total, posted: true, shares: fullShares };
     g.bills.push(b);
     if ((b.type === 'wifi' || b.type === 'rent') && b.repeatsMonthly) {
       const next = new Date();

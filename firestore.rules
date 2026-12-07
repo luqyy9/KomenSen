@@ -60,6 +60,58 @@ service cloud.firestore {
         ]));
     }
 
+    // True when this update removes the caller from the active list — the
+    // self-departure case. isAdmin() grants admins full write power, but an
+    // admin's own departure must go through selfLeave() instead, or its
+    // last-admin guard could be bypassed with a raw admin write.
+    function removesSelf() {
+      return currentUserId() in resource.data.activeMemberIds
+        && !(currentUserId() in request.resource.data.activeMemberIds);
+    }
+
+    // A member leaving the house themselves. The membership arrays are
+    // validated exactly: activeMemberIds loses exactly the caller,
+    // formerMemberIds gains exactly the caller, the members list keeps its
+    // size, and only membership keys may change. adminIds may only lose the
+    // caller's own flag — never anyone else's, and a departing admin must
+    // drop their own (removedAdmin must be exactly their flag when they
+    // were an admin, exactly empty otherwise) — so a departure can never
+    // strand the house adminless nor leave a stale flag on a former member.
+    // Accepted trade-off: the contents of individual member records cannot
+    // be index-validated in rules, so the client shape (applyLeave) is the
+    // source of record structure — the same trust level as ledger fields.
+    function selfLeave() {
+      let removedActive = resource.data.activeMemberIds.toSet()
+        .difference(request.resource.data.activeMemberIds.toSet());
+      let addedActive = request.resource.data.activeMemberIds.toSet()
+        .difference(resource.data.activeMemberIds.toSet());
+      let addedFormer = request.resource.data.formerMemberIds.toSet()
+        .difference(resource.data.formerMemberIds.toSet());
+      let removedFormer = resource.data.formerMemberIds.toSet()
+        .difference(request.resource.data.formerMemberIds.toSet());
+      let addedAdmin = request.resource.data.adminIds.toSet()
+        .difference(resource.data.adminIds.toSet());
+      let removedAdmin = resource.data.adminIds.toSet()
+        .difference(request.resource.data.adminIds.toSet());
+      return canWrite()
+        && currentUserId() in resource.data.activeMemberIds
+        && removedActive.hasOnly([currentUserId()])
+        && removedActive.size() == 1
+        && addedActive.size() == 0
+        && addedFormer.hasOnly([currentUserId()])
+        && addedFormer.size() == 1
+        && removedFormer.size() == 0
+        && addedAdmin.size() == 0
+        && removedAdmin.hasOnly([currentUserId()])
+        && removedAdmin.size() == ((currentUserId() in resource.data.adminIds) ? 1 : 0)
+        && request.resource.data.members.size() == resource.data.members.size()
+        && !((currentUserId() in resource.data.adminIds)
+          && resource.data.adminIds.size() == 1
+          && resource.data.activeMemberIds.size() > 1)
+        && request.resource.data.diff(resource.data)
+             .affectedKeys().hasOnly(['members', 'activeMemberIds', 'formerMemberIds', 'adminIds']);
+    }
+
     match /userLookups/{uid} {
       allow get: if isSignedIn() && request.auth.uid == uid;
       allow list: if false;
@@ -97,14 +149,26 @@ service cloud.firestore {
         && currentUserId() in request.resource.data.activeMemberIds
         && currentUserId() in request.resource.data.adminIds
         && request.resource.data.formerMemberIds.size() == 0;
-      allow update: if memberUpdate() || isAdmin() || joinsNew();
+      allow update: if memberUpdate() || joinsNew() || (isAdmin() && !removesSelf()) || selfLeave();
       allow delete: if isAdmin();
     }
 
     match /counters/{counterId} {
       // Sequential ID reservation (U00001/G00001). Any signed-in user may
-      // read/increment; the transaction keeps it monotonic.
-      allow read, write: if isSignedIn();
+      // read a counter, but writes are monotonic-only: a counter is born
+      // with value 1 and every later write must add exactly 1. No delete,
+      // no extra fields. This stops a hostile client from rewinding a
+      // counter so a later transaction re-issues an existing ID.
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly(['value'])
+        && request.resource.data.value is int
+        && request.resource.data.value == 1;
+      allow update: if isSignedIn()
+        && request.resource.data.keys().hasOnly(['value'])
+        && request.resource.data.value is int
+        && request.resource.data.value == resource.data.value + 1;
+      allow delete: if false;
     }
 
     match /invites/{code} {

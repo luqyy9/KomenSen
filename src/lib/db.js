@@ -88,11 +88,6 @@ function entityId(counterId, prefix, n) {
   return prefix + String(n).padStart(5, '0');
 }
 
-async function nextUserId() {
-  const n = await nextEntityNo('userNo');
-  return entityId('userNo', 'U', n);
-}
-
 async function nextGroupId() {
   const n = await nextEntityNo('groupNo');
   return entityId('groupNo', 'G', n);
@@ -210,7 +205,17 @@ async function profileByAuthUid(fbUser, profile = {}) {
       // authUid field). Trusting it would re-create an orphan profile, so only
       // reuse it when it looks like a proper entity id.
       const safeMapped = /^U\d{5}$/.test(mappedUserId || '') ? mappedUserId : null;
-      const reservedUserId = existingProfile ? existingUserId : safeMapped || await nextUserId();
+      let reservedUserId = existingProfile ? existingUserId : safeMapped;
+      if (!reservedUserId) {
+        // Reserve the next user number inside this transaction. A nested
+        // runTransaction here is not supported by the Firestore SDK, so the
+        // counter doc is read and written directly on this transaction.
+        const counterRef = doc(db, COUNTERS, 'userNo');
+        const counterSnap = await tx.get(counterRef);
+        const n = (counterSnap.exists() ? counterSnap.data().value : 0) + 1;
+        tx.set(counterRef, { value: n });
+        reservedUserId = entityId('userNo', 'U', n);
+      }
       if (!existingProfile) {
         existingProfile = {
           id: reservedUserId,
@@ -282,6 +287,18 @@ export async function updateUser(userId, patch) {
   return merged;
 }
 
+// Reads the current profile straight from Firestore so the UI can refresh
+// after its own writes: the watchUser subscription only fires on auth
+// changes, so private-profile edits (income, personal spends) would stay
+// stale on screen without this re-fetch.
+export async function getProfile(userId) {
+  const [pub, priv] = await Promise.all([
+    getDoc(doc(db, USERS, userId)),
+    getDoc(userPrivateRef(userId)),
+  ]);
+  return mergeUser(pub.exists() ? pub.data() : {}, priv.exists() ? priv.data() : undefined);
+}
+
 // ---------- groups ----------
 
 function makeCode() {
@@ -344,6 +361,56 @@ export async function getGroup(groupId) {
   const group = snap.data();
   groupSnapshots.set(group, JSON.parse(JSON.stringify(group)));
   return group;
+}
+
+// Two-step settlement. The debtor marks the pair's current transfer as paid:
+// the pair's open record (paidByDebtor, not confirmedByCreditor) is updated
+// in place to the transfer's current amount, or appended if the pair has none
+// yet. Confirmed records are never touched — balances() has already folded
+// them in, and dropping one would revert the payment. Updating in place (same
+// id) also survives saveGroup's concurrency merge, which is append-only and
+// would silently resurrect a removed record against real Firestore.
+export async function markTransferPaid(groupId, transfer) {
+  const group = await getGroup(groupId);
+  if (!group) return { error: 'Group not found.' };
+  const open = (group.settlements || []).find(
+    (s) => s.from === transfer.from && s.to === transfer.to && s.paidByDebtor && !s.confirmedByCreditor
+  );
+  if (open) {
+    open.amountSen = transfer.amountSen;
+    open.paidByDebtor = true;
+    open.confirmedByCreditor = false;
+  } else {
+    group.settlements.push({
+      id: uid('s_'),
+      from: transfer.from,
+      to: transfer.to,
+      amountSen: transfer.amountSen,
+      paidByDebtor: true,
+      confirmedByCreditor: false,
+    });
+  }
+  await saveGroup(group);
+  return {};
+}
+
+// The creditor's half of the two-step settlement: confirm the open record the
+// debtor created. Matching is on (from, to, amountSen) so a re-computed
+// transfer can never confirm a stale record of a different amount.
+export async function confirmTransfer(groupId, transfer) {
+  const group = await getGroup(groupId);
+  if (!group) return { error: 'Group not found.' };
+  const record = (group.settlements || []).find(
+    (s) => s.from === transfer.from
+      && s.to === transfer.to
+      && s.amountSen === transfer.amountSen
+      && s.paidByDebtor
+      && !s.confirmedByCreditor
+  );
+  if (!record) return { error: 'This transfer changed — nothing to confirm.' };
+  record.confirmedByCreditor = true;
+  await saveGroup(group);
+  return {};
 }
 
 export async function groupsForUser(userId) {

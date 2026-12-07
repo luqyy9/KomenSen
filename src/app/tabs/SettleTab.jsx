@@ -3,24 +3,22 @@
 import React from 'react';
 import { RM } from '../../lib/money.js';
 import * as db from '../../lib/db.js';
-import { computeSettlements } from '../../lib/store.js';
+import { houseTransfers } from '../../lib/store.js';
 
 export default function SettleTab({ me, group, refresh, bal }) {
-  const transfers = computeSettlements(bal);
+  const transfers = houseTransfers(group);
   const userName = (id) => (db.getDB().users[id] || { name: '?' }).name + (id === me.id ? ' (me)' : '');
 
-  const getFlag = (from, to, field) =>
-    group.settlements.find((s) => s.from === from && s.to === to)?.[field] || false;
+  // Two-step settlement. Only the current transfer's from/to/amountSen is
+  // sent: db marks (or confirms) the pair's open settlement record matched on
+  // those fields, and the confirmed payment folds into balances() on refresh.
+  const markPaid = async (t) => {
+    await db.markTransferPaid(group.id, { from: t.from, to: t.to, amountSen: t.amountSen });
+    refresh();
+  };
 
-  const setFlag = async (t, field) => {
-    const g = await db.getGroup(group.id);
-    let rec = g.settlements.find((s) => s.from === t.from && s.to === t.to);
-    if (!rec) {
-      rec = { id: db.uid('s_'), from: t.from, to: t.to, amountSen: t.amountSen, paidByDebtor: false, confirmedByCreditor: false };
-      g.settlements.push(rec);
-    }
-    rec[field] = true;
-    await db.saveGroup(g);
+  const confirm = async (t) => {
+    await db.confirmTransfer(group.id, { from: t.from, to: t.to, amountSen: t.amountSen });
     refresh();
   };
 
@@ -44,8 +42,6 @@ export default function SettleTab({ me, group, refresh, bal }) {
       <h3>Transfers</h3>
       {transfers.length === 0 && <p className="muted small">Everyone is settled. 🎉</p>}
       {transfers.map((t) => {
-        const paid = getFlag(t.from, t.to, 'paidByDebtor');
-        const confirmed = getFlag(t.from, t.to, 'confirmedByCreditor');
         return (
           <div key={t.from + '>' + t.to} className="card">
             <div className="row">
@@ -53,18 +49,18 @@ export default function SettleTab({ me, group, refresh, bal }) {
               <strong>{RM(t.amountSen)}</strong>
             </div>
             <div className="row btnrow">
-              <button className={'btn pick' + (paid ? ' selected' : '')}
-                onClick={() => setFlag(t, 'paidByDebtor')}
-                disabled={paid}>
+              <button className={'btn pick' + (t.paidByDebtor ? ' selected' : '')}
+                onClick={() => markPaid(t)}
+                disabled={t.paidByDebtor}>
                 {t.from === me.id ? 'Mark paid' : `${userName(t.from)} taps "Mark paid"`}
               </button>
-              <button className={'btn pick' + (confirmed ? ' selected' : '')}
-                onClick={() => setFlag(t, 'confirmedByCreditor')}
-                disabled={!paid || confirmed}>
+              <button className={'btn pick' + (t.confirmedByCreditor ? ' selected' : '')}
+                onClick={() => confirm(t)}
+                disabled={!t.paidByDebtor || t.confirmedByCreditor}>
                 {t.to === me.id ? 'Confirm' : `${userName(t.to)} taps "Confirm"`}
               </button>
             </div>
-            {paid && confirmed && <p className="pos small">✅ Settled</p>}
+            {t.paidByDebtor && t.confirmedByCreditor && <p className="pos small">✅ Settled</p>}
           </div>
         );
       })}

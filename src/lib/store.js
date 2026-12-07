@@ -311,17 +311,32 @@ export function sumByCategory(entries, userId) {
   return out;
 }
 
+// Open settlement claims: the debtor says they paid, the creditor has not
+// confirmed yet. Confirmed records never appear here — balances() has already
+// applied them.
+export function openSettlements(group) {
+  return (group.settlements || []).filter((s) => s.paidByDebtor === true && s.confirmedByCreditor === false);
+}
+
 // Who owes whom (from the greedy settlement matching) with the two-step
 // settlement flags folded in, for the money page's transfers card.
+// A settlement record is a real-world payment. Once confirmed it is applied
+// in balances() and its transfer disappears. An open record is a claim
+// awaiting creditor confirmation: it only marks a transfer when it matches
+// that transfer's from, to AND amountSen. If balances changed so no transfer
+// matches the record, the claim is stale and simply not shown.
+// confirmedByCreditor is false by construction — confirmed payments never
+// appear as transfers.
 export function houseTransfers(group) {
   const bal = balances(group);
   const transfers = computeSettlements(bal);
+  const open = openSettlements(group);
   return transfers.map((t) => {
-    const rec = group.settlements.find((s) => s.from === t.from && s.to === t.to);
+    const rec = open.find((s) => s.from === t.from && s.to === t.to && s.amountSen === t.amountSen);
     return {
       ...t,
-      paidByDebtor: rec ? !!rec.paidByDebtor : false,
-      confirmedByCreditor: rec ? !!rec.confirmedByCreditor : false,
+      paidByDebtor: !!rec,
+      confirmedByCreditor: false,
     };
   });
 }

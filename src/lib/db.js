@@ -107,7 +107,7 @@ export async function signUp(name, email, password, photo) {
   if (!name.trim()) return { error: 'Name is required.' };
   const norm = email.trim().toLowerCase();
   if (!norm || !norm.includes('@')) return { error: 'A valid email is required.' };
-  if ((password || '').length < 4) return { error: 'Password must be at least 4 characters.' };
+  if ((password || '').length < 6) return { error: 'Password must be at least 6 characters.' };
   try {
     const cred = await createUserWithEmailAndPassword(auth, norm, password);
     await updateProfile(cred.user, { displayName: name.trim() });

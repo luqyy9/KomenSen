@@ -131,6 +131,13 @@ describe('getProfile', () => {
 });
 
 describe('account error messages', () => {
+  it('rejects a password shorter than the provider-enforced minimum (6) without calling Firebase', async () => {
+    const result = await signUp('Aina', 'short@example.com', 'abc12', '');
+
+    expect(result.error).toMatch(/at least 6 characters/i);
+    expect(createUserWithEmailAndPassword).not.toHaveBeenCalled();
+  });
+
   it('explains a Firestore permission denial instead of echoing the raw error', async () => {
     createUserWithEmailAndPassword.mockResolvedValueOnce({
       user: { uid: 'auth-perm', displayName: null, email: 'perm@example.com' },

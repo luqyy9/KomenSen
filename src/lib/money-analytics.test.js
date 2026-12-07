@@ -180,6 +180,38 @@ describe('houseTransfers', () => {
     expect(transfers[0]).toMatchObject({ from: 'b', to: 'a', amountSen: 5000, paidByDebtor: true, confirmedByCreditor: false });
   });
 
+  it('shows a new transfer after an earlier confirmed settlement', () => {
+    const g = makeGroup({
+      bills: [
+        { id: 'b1', type: 'rent', paidBy: 'a', posted: true, date: '2026-11-01', totalSen: 10000, shares: { a: 5000, b: 5000 } },
+        { id: 'b2', type: 'food', paidBy: 'a', posted: true, date: '2026-12-01', totalSen: 6000, shares: { a: 3000, b: 3000 } },
+      ],
+      settlements: [
+        // The earlier 5000 debt was settled and confirmed: balances() folds it
+        // in, so only the new 3000 remains as a transfer with fresh flags.
+        { id: 's1', from: 'b', to: 'a', amountSen: 5000, paidByDebtor: true, confirmedByCreditor: true },
+      ],
+    });
+    expect(houseTransfers(g)).toEqual([
+      { from: 'b', to: 'a', amountSen: 3000, paidByDebtor: false, confirmedByCreditor: false },
+    ]);
+  });
+
+  it('ignores a stale open settlement whose amount no longer matches', () => {
+    const g = makeGroup({
+      bills: [
+        { id: 'b1', type: 'rent', paidBy: 'a', posted: true, date: '2026-12-01', totalSen: 6000, shares: { a: 3000, b: 3000 } },
+      ],
+      settlements: [
+        // Open claim for 5000, but the current transfer is only 3000: stale.
+        { id: 's1', from: 'b', to: 'a', amountSen: 5000, paidByDebtor: true, confirmedByCreditor: false },
+      ],
+    });
+    expect(houseTransfers(g)).toEqual([
+      { from: 'b', to: 'a', amountSen: 3000, paidByDebtor: false, confirmedByCreditor: false },
+    ]);
+  });
+
   it('no transfers when everyone is square', () => {
     expect(houseTransfers(makeGroup())).toEqual([]);
   });

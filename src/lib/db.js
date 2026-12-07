@@ -346,6 +346,56 @@ export async function getGroup(groupId) {
   return group;
 }
 
+// Two-step settlement. The debtor marks the pair's current transfer as paid:
+// the pair's open record (paidByDebtor, not confirmedByCreditor) is updated
+// in place to the transfer's current amount, or appended if the pair has none
+// yet. Confirmed records are never touched — balances() has already folded
+// them in, and dropping one would revert the payment. Updating in place (same
+// id) also survives saveGroup's concurrency merge, which is append-only and
+// would silently resurrect a removed record against real Firestore.
+export async function markTransferPaid(groupId, transfer) {
+  const group = await getGroup(groupId);
+  if (!group) return { error: 'Group not found.' };
+  const open = (group.settlements || []).find(
+    (s) => s.from === transfer.from && s.to === transfer.to && s.paidByDebtor && !s.confirmedByCreditor
+  );
+  if (open) {
+    open.amountSen = transfer.amountSen;
+    open.paidByDebtor = true;
+    open.confirmedByCreditor = false;
+  } else {
+    group.settlements.push({
+      id: uid('s_'),
+      from: transfer.from,
+      to: transfer.to,
+      amountSen: transfer.amountSen,
+      paidByDebtor: true,
+      confirmedByCreditor: false,
+    });
+  }
+  await saveGroup(group);
+  return {};
+}
+
+// The creditor's half of the two-step settlement: confirm the open record the
+// debtor created. Matching is on (from, to, amountSen) so a re-computed
+// transfer can never confirm a stale record of a different amount.
+export async function confirmTransfer(groupId, transfer) {
+  const group = await getGroup(groupId);
+  if (!group) return { error: 'Group not found.' };
+  const record = (group.settlements || []).find(
+    (s) => s.from === transfer.from
+      && s.to === transfer.to
+      && s.amountSen === transfer.amountSen
+      && s.paidByDebtor
+      && !s.confirmedByCreditor
+  );
+  if (!record) return { error: 'This transfer changed — nothing to confirm.' };
+  record.confirmedByCreditor = true;
+  await saveGroup(group);
+  return {};
+}
+
 export async function groupsForUser(userId) {
   // array-contains on a single field needs no composite index.
   const snap = await getDocs(query(

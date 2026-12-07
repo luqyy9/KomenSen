@@ -70,7 +70,7 @@ vi.mock('firebase/firestore', () => {
 
 import { createUserWithEmailAndPassword } from 'firebase/auth';
 import { getDoc } from 'firebase/firestore';
-import { signUp, watchUser } from './db.js';
+import { confirmTransfer, markTransferPaid, signUp, watchUser } from './db.js';
 
 describe('profile provisioning', () => {
   beforeEach(() => {
@@ -111,5 +111,102 @@ describe('account error messages', () => {
 
     expect(result.error).toMatch(/permissions/i);
     expect(result.error).not.toMatch(/Missing or insufficient/);
+  });
+});
+
+describe('settlement actions', () => {
+  beforeEach(() => {
+    firestoreState.docs.clear();
+    firestoreState.transactionGets.length = 0;
+    firestoreState.transactionWrites.length = 0;
+  });
+
+  // Shape copied from tests/rules/firestore.rules.test.js seedGroup().
+  function seedGroup(overrides = {}) {
+    return {
+      id: 'g1',
+      name: 'Rental House',
+      type: 'Other',
+      members: [
+        { userId: 'a', role: 'admin', moveIn: '2026-01-01', moveOut: null },
+        { userId: 'b', role: 'member', moveIn: '2026-01-01', moveOut: null },
+      ],
+      activeMemberIds: ['a', 'b'],
+      formerMemberIds: [],
+      adminIds: ['a'],
+      receipts: [],
+      bills: [],
+      settlements: [],
+      daysHome: {},
+      ...overrides,
+    };
+  }
+
+  it('markTransferPaid updates the stale open record for the pair to the current amount', async () => {
+    firestoreState.docs.set('groups/g1', seedGroup({
+      settlements: [{ id: 's_old', from: 'b', to: 'a', amountSen: 9999, paidByDebtor: true, confirmedByCreditor: false }],
+    }));
+
+    const result = await markTransferPaid('g1', { from: 'b', to: 'a', amountSen: 3000 });
+
+    expect(result).toEqual({});
+    const group = firestoreState.docs.get('groups/g1');
+    const openRecords = group.settlements.filter(
+      (s) => s.from === 'b' && s.to === 'a' && s.paidByDebtor && !s.confirmedByCreditor
+    );
+    expect(openRecords).toHaveLength(1);
+    expect(openRecords[0]).toMatchObject({
+      id: 's_old',
+      amountSen: 3000,
+      paidByDebtor: true,
+      confirmedByCreditor: false,
+    });
+  });
+
+  it('markTransferPaid never touches confirmed records for the pair', async () => {
+    firestoreState.docs.set('groups/g1', seedGroup({
+      settlements: [
+        { id: 's_conf', from: 'b', to: 'a', amountSen: 5000, paidByDebtor: true, confirmedByCreditor: true },
+        { id: 's_old', from: 'b', to: 'a', amountSen: 9999, paidByDebtor: true, confirmedByCreditor: false },
+      ],
+    }));
+
+    const result = await markTransferPaid('g1', { from: 'b', to: 'a', amountSen: 3000 });
+
+    expect(result).toEqual({});
+    const settlements = firestoreState.docs.get('groups/g1').settlements;
+    expect(settlements.find((s) => s.id === 's_conf')).toEqual({
+      id: 's_conf',
+      from: 'b',
+      to: 'a',
+      amountSen: 5000,
+      paidByDebtor: true,
+      confirmedByCreditor: true,
+    });
+    expect(settlements.find((s) => s.id === 's_old')).toMatchObject({
+      amountSen: 3000,
+      paidByDebtor: true,
+      confirmedByCreditor: false,
+    });
+  });
+
+  it('confirmTransfer confirms a matching open record', async () => {
+    firestoreState.docs.set('groups/g1', seedGroup({
+      settlements: [{ id: 's_1', from: 'b', to: 'a', amountSen: 3000, paidByDebtor: true, confirmedByCreditor: false }],
+    }));
+
+    const result = await confirmTransfer('g1', { from: 'b', to: 'a', amountSen: 3000 });
+
+    expect(result).toEqual({});
+    expect(firestoreState.docs.get('groups/g1').settlements[0].confirmedByCreditor).toBe(true);
+  });
+
+  it('confirmTransfer reports an error when no matching open record exists', async () => {
+    firestoreState.docs.set('groups/g1', seedGroup());
+
+    const result = await confirmTransfer('g1', { from: 'b', to: 'a', amountSen: 3000 });
+
+    expect(result).toEqual({ error: expect.any(String) });
+    expect(firestoreState.docs.get('groups/g1').settlements).toEqual([]);
   });
 });

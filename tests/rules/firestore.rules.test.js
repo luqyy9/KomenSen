@@ -236,6 +236,94 @@ describe.skipIf(!up || !rulesLoaded)('house data isolation (groups read/write)',
   });
 });
 
+// Sequential ID reservation counters: monotonic +1 only.
+describe.skipIf(!up || !rulesLoaded)('counters (sequential ID reservation)', () => {
+  // Reseed per test: the deny tests below must observe a deterministic
+  // starting state, and the delete test removes the doc entirely.
+  async function doSeedCounters() {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await fs.doc('counters/userNo').set({ value: 5 });
+      await fs.doc('counters/groupNo').delete();
+      await fs.doc('counters/txNo').delete();
+    });
+  }
+
+  it('any signed-in user can read a counter', async () => {
+    await doSeedCounters();
+    const db = testEnv.authenticatedContext('authx').firestore();
+    await assertSucceeds(db.doc('counters/userNo').get());
+  });
+
+  it('an unauthenticated request cannot read a counter', async () => {
+    await doSeedCounters();
+    const db = testEnv.unauthenticatedContext().firestore();
+    await assertFails(db.doc('counters/userNo').get());
+  });
+
+  it('a signed-in user can increment a counter by exactly +1', async () => {
+    await doSeedCounters();
+    const db = testEnv.authenticatedContext('authx').firestore();
+    await assertSucceeds(db.doc('counters/userNo').update({ value: 6 }));
+  });
+
+  it('a signed-in user can create a counter with value 1', async () => {
+    await doSeedCounters();
+    const db = testEnv.authenticatedContext('authx').firestore();
+    await assertSucceeds(db.doc('counters/groupNo').set({ value: 1 }));
+  });
+
+  it('a signed-in user cannot set an arbitrary counter value', async () => {
+    await doSeedCounters();
+    const db = testEnv.authenticatedContext('authx').firestore();
+    await assertFails(db.doc('counters/userNo').update({ value: 999 }));
+  });
+
+  it('a signed-in user cannot rewrite the old counter value', async () => {
+    await doSeedCounters();
+    const db = testEnv.authenticatedContext('authx').firestore();
+    await assertFails(db.doc('counters/userNo').update({ value: 5 }));
+  });
+
+  it('a signed-in user cannot delete a counter', async () => {
+    await doSeedCounters();
+    const db = testEnv.authenticatedContext('authx').firestore();
+    await assertFails(db.doc('counters/userNo').delete());
+  });
+
+  it('a counter write adding an extra field is rejected', async () => {
+    await doSeedCounters();
+    const db = testEnv.authenticatedContext('authx').firestore();
+    await assertFails(db.doc('counters/userNo').update({ value: 6, note: 'x' }));
+  });
+
+  // The client reserves IDs inside transactions (profileByAuthUid /
+  // nextEntityNo / nextGroupId): tx.get then tx.set. Rules treat the write
+  // as create (doc absent) or update (doc present) against pre-transaction
+  // state, so both shapes below must stay legal.
+  it('a transaction can increment an existing counter by +1 (nextEntityNo path)', async () => {
+    await doSeedCounters();
+    const db = testEnv.authenticatedContext('authx').firestore();
+    const ref = db.doc('counters/userNo');
+    await assertSucceeds(
+      db.runTransaction((tx) =>
+        tx.get(ref).then((snap) => tx.set(ref, { value: snap.data().value + 1 }))
+      )
+    );
+  });
+
+  it('a transaction can create an absent counter with value 1 (profileByAuthUid path)', async () => {
+    await doSeedCounters();
+    const db = testEnv.authenticatedContext('authx').firestore();
+    const ref = db.doc('counters/txNo');
+    await assertSucceeds(
+      db.runTransaction((tx) =>
+        tx.get(ref).then((snap) => (snap.exists ? null : tx.set(ref, { value: 1 })))
+      )
+    );
+  });
+});
+
 // A member leaving the house themselves (selfLeave rules path).
 describe.skipIf(!up || !rulesLoaded)('self-leave (a member leaving a house)', () => {
   let userCSeeded = false;

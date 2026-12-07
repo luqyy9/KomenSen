@@ -152,8 +152,20 @@ service cloud.firestore {
 
     match /counters/{counterId} {
       // Sequential ID reservation (U00001/G00001). Any signed-in user may
-      // read/increment; the transaction keeps it monotonic.
-      allow read, write: if isSignedIn();
+      // read a counter, but writes are monotonic-only: a counter is born
+      // with value 1 and every later write must add exactly 1. No delete,
+      // no extra fields. This stops a hostile client from rewinding a
+      // counter so a later transaction re-issues an existing ID.
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly(['value'])
+        && request.resource.data.value is int
+        && request.resource.data.value == 1;
+      allow update: if isSignedIn()
+        && request.resource.data.keys().hasOnly(['value'])
+        && request.resource.data.value is int
+        && request.resource.data.value == resource.data.value + 1;
+      allow delete: if false;
     }
 
     match /invites/{code} {

@@ -48,10 +48,16 @@ export async function POST(request) {
 
   let ocrRes;
   try {
+    // The sidecar (GHCR image) accepts JSON { source: data-URI } or multipart.
+    // Passing the File object directly makes fetch stream raw bytes with an
+    // image/png Content-Type, which the sidecar rejects ("Invalid JSON body"),
+    // so re-send the upload as multipart/form-data with a 'file' field.
+    const form = new FormData();
+    form.append('file', file, file.name || 'receipt');
     ocrRes = await fetch(serviceUrl.replace(/\/$/, '') + '/v1/ocr', {
       method: 'POST',
       headers: secret ? { Authorization: 'Bearer ' + secret } : {},
-      body: file,
+      body: form,
       signal: AbortSignal.timeout(120_000), // OCR on CPU can be slow; don't cut it off mid-scan
     });
   } catch (e) {

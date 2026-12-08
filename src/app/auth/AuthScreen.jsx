@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import * as db from '../../lib/db.js';
+import Logo from '../../components/Logo.jsx';
 
 const MAX_PHOTO_BYTES = 150 * 1024;
 
@@ -47,36 +48,48 @@ export default function AuthScreen({ onAuthed }) {
   };
 
   return (
-    <div className="app">
-      <header className="topbar"><h1>KomenSen</h1></header>
-      <main className="view">
-        <h2>{mode === 'login' ? 'Log in' : 'Sign up'}</h2>
-        <form onSubmit={submit} className="card">
-          {mode === 'signup' && (
-            <>
-              <label>Name</label>
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Aina" />
-              <label>Photo (optional)</label>
-              {photo && <div className="row"><img src={photo} alt="" width="40" height="40" style={{ borderRadius: 20, objectFit: 'cover' }} /><button type="button" className="btn ghost small" onClick={() => setPhoto('')}>Remove</button></div>}
-              <input type="file" accept="image/*" onChange={pickPhoto} />
-            </>
+    <div className="main auth">
+      <div className="brand">
+        <Logo className="mark xl" />
+        <h1>KomenSen</h1>
+      </div>
+      <form className="card" onSubmit={submit}>
+        <div className="seg" style={{ marginBottom: 18 }}>
+          <button type="button" className={mode === 'login' ? 'on' : ''} onClick={() => { setMode('login'); setError(''); setResetSent(false); }}>Log in</button>
+          <button type="button" className={mode === 'signup' ? 'on' : ''} onClick={() => { setMode('signup'); setError(''); setResetSent(false); }}>New here? Sign up</button>
+        </div>
+
+        {mode === 'signup' && (
+          <div>
+            <label htmlFor="n">Name</label>
+            <input id="n" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Aina" />
+            <label htmlFor="ph">Photo (optional, 150 KB max)</label>
+            {photo && (
+              <div className="row" style={{ margin: '8px 0' }}>
+                <img src={photo} alt="Profile photo preview" width="40" height="40" style={{ borderRadius: 20, objectFit: 'cover' }} />
+                <button type="button" className="btn sm d" onClick={() => setPhoto('')}>Remove</button>
+              </div>
+            )}
+            <input id="ph" type="file" accept="image/*" onChange={pickPhoto} />
+          </div>
+        )}
+
+        <label htmlFor="email">Email</label>
+        <input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
+        <label htmlFor="p">Password</label>
+        <input id="p" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" />
+
+        {error && <div className="err">{error}</div>}
+        {resetSent && <p className="pos sm" style={{ marginTop: 10 }}>Reset email sent — check your inbox (and spam folder).</p>}
+
+        <div className="actions">
+          <button type="submit" className="btn p full">{mode === 'login' ? 'Log in' : 'Create account'}</button>
+          {mode === 'login' && (
+            <button type="button" className="btn full sm" onClick={sendReset}>Forgot password? Send reset email</button>
           )}
-          <label htmlFor="email">Email</label>
-          <input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
-          <label>Password</label>
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" />
-          {error && <div className="error">{error}</div>}
-          {error && mode === 'login' && (
-            <button type="button" className="btn ghost" onClick={sendReset}>Forgot password? Send reset email</button>
-          )}
-          {resetSent && <div className="pos">Reset email sent — check your inbox (and spam folder).</div>}
-          <button type="submit" className="btn big">{mode === 'login' ? 'Log in' : 'Create account'}</button>
-        </form>
-        <button className="btn ghost" onClick={() => { setMode(mode === 'login' ? 'signup' : 'login'); setError(''); setResetSent(false); }}>
-          {mode === 'login' ? 'New here? Sign up' : 'Already have an account? Log in'}
-        </button>
-        <p className="muted small">Accounts are synced to Firebase so you can log in from any device.</p>
-      </main>
+        </div>
+      </form>
+      <p className="muted sm" style={{ textAlign: 'center' }}>Accounts are synced to Firebase so you can log in from any device.</p>
     </div>
   );
 }

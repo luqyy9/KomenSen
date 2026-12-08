@@ -11,13 +11,15 @@ import ReceiptTab from './tabs/ReceiptTab.jsx';
 import BillsTab from './tabs/BillsTab.jsx';
 import SettleTab from './tabs/SettleTab.jsx';
 import MoneyTab from './tabs/MoneyTab.jsx';
+import Icon from '../components/Icon.jsx';
+import Logo from '../components/Logo.jsx';
 
 const TABS = [
-  ['home', 'Home'],
-  ['receipt', 'Receipt'],
-  ['bills', 'Bills'],
-  ['settle', 'Settle'],
-  ['money', 'My Money'],
+  ['home', 'Home', 'home'],
+  ['receipt', 'Receipt', 'rec'],
+  ['bills', 'Bills', 'bill'],
+  ['settle', 'Settle', 'set'],
+  ['money', 'My Money', 'mon'],
 ];
 
 export default function Page() {
@@ -54,19 +56,23 @@ export default function Page() {
     return () => { alive = false; };
   }, [me, version]);
 
+  const logout = async () => { await db.logout(); refresh(); };
+
   if (me === undefined) {
-    return <div className="app"><main className="view"><p className="muted">Loading…</p></main></div>;
+    return <div className="main loading"><p className="muted">Loading…</p></div>;
   }
   if (!me) return <AuthScreen onAuthed={refresh} />;
 
   if (groups.length === 0) {
     return (
-      <div className="app">
-        <header className="topbar">
-          <h1>KomenSen</h1>
-          <button className="btn ghost small" onClick={async () => { await db.logout(); refresh(); }}>Log out</button>
-        </header>
-        <main className="view"><GroupsScreen me={me} refresh={refresh} embedded /></main>
+      <div className="shell">
+        <main className="main">
+          <div className="top">
+            <div className="brand"><Logo />KomenSen</div>
+            <button className="btn sm" onClick={logout}>Log out</button>
+          </div>
+          <GroupsScreen me={me} refresh={refresh} embedded />
+        </main>
       </div>
     );
   }
@@ -85,44 +91,76 @@ export default function Page() {
   const bal = balances(group);
   const reminders = billsDueSoon(group);
 
-  const ctx = { me, group, groups, refresh, switchGroup, go: setTab };
+  const go = (id) => { setTab(id); scrollTo({ top: 0 }); };
+  const ctx = { me, group, groups, refresh, switchGroup, go };
+
+  // remount the tab content on switch so tile-rise and count-up run again
+  const key = (id) => id + '-' + version;
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <h1>KomenSen</h1>
-        <div className="row btnrow" style={{ gap: 8 }}>
-          <button className="btn ghost small" onClick={async () => { await db.logout(); refresh(); }}>Log out</button>
+    <div className="shell">
+      <aside className="side">
+        <div className="brand"><Logo />KomenSen</div>
+        {TABS.map(([id, label, icon]) => (
+          <button key={id} className={'nav' + (tab === id ? ' on' : '')} onClick={() => go(id)}>
+            <Icon name={icon} /><span>{label}</span>
+          </button>
+        ))}
+        <div className="sp"></div>
+        <button className={'nav' + (tab === 'groups' ? ' on' : '')} onClick={() => go('groups')}>
+          <Icon name="grp" /><span>My Groups</span>
+        </button>
+        <button className="btn sm" onClick={logout}>Log out</button>
+      </aside>
+
+      <main className="main">
+        <div className="top">
+          <div className="brand"><Logo />KomenSen</div>
+          <button className="btn sm" onClick={logout}>Log out</button>
         </div>
-      </header>
 
-      <div className="groupbar">
-        <select value={group.id} onChange={(e) => switchGroup(e.target.value)} className="groupselect">
-          {groups.map((g) => (
-            <option key={g.id} value={g.id}>{g.name}</option>
-          ))}
-        </select>
-        <button className="btn ghost small" onClick={() => setTab('groups')}>My Groups</button>
-      </div>
-
-      {reminders.map((r) => (
-        <div key={r.id} className="reminder">
-          ⚠ {r.type} bill of {RM(r.totalSen)} is due in {r.daysLeft} day{r.daysLeft === 1 ? '' : 's'}
+        <div className="groupbar">
+          <div style={{ flex: 1, minWidth: 180 }}>
+            <select value={group.id} onChange={(e) => switchGroup(e.target.value)} aria-label="Active group">
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>{g.name}</option>
+              ))}
+            </select>
+          </div>
+          <button className="btn sm" onClick={() => go('groups')}>My Groups</button>
         </div>
-      ))}
 
-      <main className="view">
-        {tab === 'groups' && <GroupsScreen me={me} refresh={refresh} currentGroupId={group.id} onSwitch={switchGroup} />}
-        {tab === 'home' && <Home {...ctx} bal={bal} />}
-        {tab === 'receipt' && <ReceiptTab {...ctx} />}
-        {tab === 'bills' && <BillsTab {...ctx} />}
-        {tab === 'settle' && <SettleTab {...ctx} bal={bal} />}
-        {tab === 'money' && <MoneyTab {...ctx} />}
+        {reminders.map((r) => (
+          <div key={r.id} className="alert">
+            <Icon name="alert" />
+            <span>{r.type} bill of {RM(r.totalSen)} is due in {r.daysLeft} day{r.daysLeft === 1 ? '' : 's'}.</span>
+          </div>
+        ))}
+
+        <section className={'screen' + (tab === 'groups' ? ' on' : '')} id="screen-groups">
+          {tab === 'groups' && <GroupsScreen key={key('groups')} me={me} refresh={refresh} currentGroupId={group.id} onSwitch={switchGroup} />}
+        </section>
+        <section className={'screen' + (tab === 'home' ? ' on' : '')} id="screen-home">
+          {tab === 'home' && <Home key={key('home')} {...ctx} bal={bal} />}
+        </section>
+        <section className={'screen' + (tab === 'receipt' ? ' on' : '')} id="screen-receipt">
+          {tab === 'receipt' && <ReceiptTab key={key('receipt')} {...ctx} />}
+        </section>
+        <section className={'screen' + (tab === 'bills' ? ' on' : '')} id="screen-bills">
+          {tab === 'bills' && <BillsTab key={key('bills')} {...ctx} />}
+        </section>
+        <section className={'screen' + (tab === 'settle' ? ' on' : '')} id="screen-settle">
+          {tab === 'settle' && <SettleTab key={key('settle')} {...ctx} bal={bal} />}
+        </section>
+        <section className={'screen' + (tab === 'money' ? ' on' : '')} id="screen-money">
+          {tab === 'money' && <MoneyTab key={key('money')} {...ctx} />}
+        </section>
       </main>
-      <nav className="tabbar">
-        {TABS.map(([id, label]) => (
-          <button key={id} className={'tab' + (tab === id ? ' active' : '')} onClick={() => setTab(id)}>
-            {label}
+
+      <nav className="tabbar" aria-label="Main">
+        {TABS.map(([id, label, icon]) => (
+          <button key={id} className={'nav' + (tab === id ? ' on' : '')} onClick={() => go(id)}>
+            <Icon name={icon} /><span>{label}</span>
           </button>
         ))}
       </nav>

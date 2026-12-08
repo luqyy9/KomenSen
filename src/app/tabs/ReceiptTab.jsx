@@ -5,6 +5,8 @@ import { RM, toSen } from '../../lib/money.js';
 import * as db from '../../lib/db.js';
 import { auth } from '../../lib/firebase.js';
 import { computeReceiptSharesFor, receiptTotal, activeMembers } from '../../lib/store.js';
+import Icon from '../../components/Icon.jsx';
+import EmptyState from '../../components/EmptyState.jsx';
 
 function newItem() {
   return { id: 'i' + Math.random().toString(36).slice(2, 7), name: 'New item', qty: 1, unitSen: 0, claimedBy: [] };
@@ -114,49 +116,73 @@ export default function ReceiptTab({ me, group, refresh }) {
   };
 
   if (!draft) {
+    const posted = group.receipts.filter((r) => r.posted);
     return (
       <div>
-        <h2>Receipt</h2>
-        <div className="row btnrow">
-          <button className={'btn pick' + (docType === 'restaurant' ? ' selected' : '')}
-            onClick={() => setDocType('restaurant')}>🍽 Restaurant / shop</button>
-          <button className={'btn pick' + (docType === 'utility' ? ' selected' : '')}
-            onClick={() => setDocType('utility')}>💡 Utility bill</button>
+        <h2>Receipt</h2><p className="muted">Scan, check, then split.</p>
+        <div className="seg">
+          <button className={step === 'capture' ? 'on' : ''}>1 Capture</button>
+          <button disabled>2 Check</button>
+          <button disabled>3 Split</button>
         </div>
-        <p className="muted small">
-          {docType === 'restaurant'
-            ? 'Restaurant receipts: items, tax and charges are read line by line.'
-            : 'Utility bills (TNB, water, internet): the amount due is read and split as one bill.'}
-        </p>
-        <input ref={fileInput} type="file" accept="image/*" hidden onChange={(e) => scan(e.target.files[0])} />
-        <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => scan(e.target.files[0])} />
-        <button className="btn big" onClick={() => cameraInput.current?.click()}>📷 Take receipt photo</button>
-        <button className="btn ghost big" onClick={() => fileInput.current?.click()}>🖼 Upload receipt image</button>
 
-        {ocrState === 'scanning' && <p className="muted small">Scanning receipt…</p>}
-        {ocrState === 'failed' && (
-          <div className="card">
-            <div className="error">{ocrReason}</div>
-            <div className="row btnrow">
-              <button className="btn small" onClick={() => fileInput.current?.click()}>🔁 Retry with another image</button>
-              <button className="btn ghost small" onClick={startManual}>✍ Enter manually</button>
+        <div className="grid">
+          <div className="card s7">
+            <label style={{ marginTop: 0 }}>Document type</label>
+            <div className="btns">
+              <button className={'chip' + (docType === 'restaurant' ? ' on' : '')} onClick={() => setDocType('restaurant')}>Restaurant / shop</button>
+              <button className={'chip' + (docType === 'utility' ? ' on' : '')} onClick={() => setDocType('utility')}>Utility bill</button>
+            </div>
+            <p className="muted sm" style={{ marginTop: 10 }}>
+              {docType === 'restaurant'
+                ? 'Restaurant receipts are read line by line.'
+                : 'Utility bills (TNB, water, internet) are read as one amount.'}
+            </p>
+            <div className="actions">
+              <button className="btn p full" onClick={() => cameraInput.current?.click()}>
+                <Icon name="cam" />Take receipt photo
+              </button>
+              <button className="btn full" onClick={() => fileInput.current?.click()}>
+                <Icon name="up" />Upload receipt image
+              </button>
+              <button className="btn full sm" onClick={startManual}>Enter manually</button>
+            </div>
+
+            {ocrState === 'scanning' && <p className="muted sm" style={{ marginTop: 12 }}>Scanning receipt…</p>}
+            {ocrState === 'failed' && (
+              <div style={{ marginTop: 12 }}>
+                <div className="err">{ocrReason}</div>
+                <div className="btns" style={{ marginTop: 10 }}>
+                  <button className="btn sm" onClick={() => fileInput.current?.click()}>Retry with another image</button>
+                  <button className="btn sm" onClick={startManual}>Enter manually</button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="s5">
+            <div className="card">
+              <strong>Posted receipts</strong>
+              {posted.length === 0 && (
+                <EmptyState art="receipt" title="No receipts yet">
+                  Snap your first receipt and KomenSen will split it for you.
+                </EmptyState>
+              )}
+              {posted.map((r) => (
+                <div key={r.id} className="item">
+                  <div className="row free"><strong>{r.merchant}</strong><span>{RM(receiptTotal(r))}</span></div>
+                  <div className="row free muted sm"><span>Paid by {userName(r.paidBy)}</span><span>{r.date}</span></div>
+                  {Object.keys(r.shares || {}).map((m) => (
+                    <div key={m} className="row free muted sm"><span>{userName(m)}</span><span>{RM(r.shares[m] || 0)}</span></div>
+                  ))}
+                </div>
+              ))}
             </div>
           </div>
-        )}
+        </div>
 
-        <p className="muted small">Snap the receipt and OCR lists the items, tax, service charge, discount and rounding for you to review. Blurry photo? Retry or type it in.</p>
-
-        <h3>Posted receipts</h3>
-        {group.receipts.filter((r) => r.posted).length === 0 && <p className="muted small">None yet.</p>}
-        {group.receipts.filter((r) => r.posted).map((r) => (
-          <div key={r.id} className="card">
-            <div className="row"><strong>{r.merchant}</strong><span>{RM(receiptTotal(r))}</span></div>
-            <div className="row muted small"><span>Paid by {userName(r.paidBy)}</span><span>{r.date}</span></div>
-            {Object.keys(r.shares || {}).map((m) => (
-              <div key={m} className="row small"><span>{userName(m)}</span><span>{RM(r.shares[m] || 0)}</span></div>
-            ))}
-          </div>
-        ))}
+        <input ref={fileInput} type="file" accept="image/*" hidden onChange={(e) => scan(e.target.files[0])} />
+        <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => scan(e.target.files[0])} />
       </div>
     );
   }
@@ -208,55 +234,69 @@ export default function ReceiptTab({ me, group, refresh }) {
   if (step === 'review') {
     return (
       <div>
-        <h2>Receipt — check the scan</h2>
-        <div className="card">
-          <label>Merchant {draft.source === 'ocr' ? (draft.type === 'utility' ? '(utility bill, OCR)' : '(OCR)') : ''}</label>
-          <input value={draft.merchant} onChange={(e) => setDraftField('merchant', e.target.value)} />
-          <label>Date</label>
-          <input type="date" value={draft.date} onChange={(e) => setDraftField('date', e.target.value)} />
+        <h2>Receipt</h2><p className="muted">Check the scan, then split.</p>
+        <div className="seg">
+          <button onClick={() => { if (window.confirm('Discard this receipt draft?')) { setDraft(null); setStep('capture'); } }}>1 Capture</button>
+          <button className="on">2 Check</button>
+          <button disabled>3 Split</button>
         </div>
 
-        <h3>Items</h3>
-        {draft.items.map((it) => (
-          <div key={it.id} className="card">
-            <div className="row">
-              <input value={it.name} onChange={(e) => setItem(it.id, 'name', e.target.value)} className="grow" />
-              <button className="btn ghost small" onClick={() => removeItem(it.id)}>✕</button>
-            </div>
-            <div className="row">
-              <label className="inline">Qty</label>
-              <input type="number" min="1" value={it.qty}
-                onChange={(e) => setItem(it.id, 'qty', Math.max(1, parseInt(e.target.value) || 1))} className="narrow" />
-              <label className="inline">RM</label>
-              <input type="number" step="0.01" min="0" value={(it.unitSen / 100).toFixed(2)}
-                onChange={(e) => setItem(it.id, 'unitSen', toSen(e.target.value))} className="narrow" />
-              <span className="muted small">{RM(it.qty * it.unitSen)}</span>
-            </div>
+        <div className="grid">
+          <div className="card s5">
+            <label style={{ marginTop: 0 }}>Merchant {draft.source === 'ocr' ? (draft.type === 'utility' ? '(utility bill, OCR)' : '(OCR)') : ''}</label>
+            <input value={draft.merchant} onChange={(e) => setDraftField('merchant', e.target.value)} />
+            <label>Date</label>
+            <input type="date" value={draft.date} onChange={(e) => setDraftField('date', e.target.value)} />
           </div>
-        ))}
-        <button className="btn big" onClick={addItem}>+ Add item</button>
 
-        <h3>Charges</h3>
-        <div className="card">
-          {CHARGES.map(([k, label]) => (
-            <div key={k} className="row">
-              <label className="inline">{label} RM</label>
-              <input type="number" step="0.01" value={(draft[k] / 100).toFixed(2)}
-                onChange={(e) => setDraftField(k, toSen(e.target.value))} className="narrow" />
+          <div className="card s7">
+            <strong>Charges</strong>
+            {CHARGES.map(([k, label]) => (
+              <div key={k} className="row">
+                <span className="muted">{label}</span>
+                <input className="num" type="number" step="0.01" value={(draft[k] / 100).toFixed(2)}
+                  onChange={(e) => setDraftField(k, toSen(e.target.value))} aria-label={label} />
+              </div>
+            ))}
+            <div className="row"><strong>Receipt total</strong><strong>{RM(total)}</strong></div>
+          </div>
+
+          <div className="card full">
+            <strong>Items</strong>
+            {draft.items.map((it) => (
+              <div key={it.id} className="item">
+                <div className="row free">
+                  <input value={it.name} onChange={(e) => setItem(it.id, 'name', e.target.value)} aria-label="Item name" style={{ flex: 1 }} />
+                  <button className="btn sm d" onClick={() => removeItem(it.id)}>Remove</button>
+                </div>
+                <div className="row free">
+                  <label className="muted sm" style={{ margin: 0 }}>Qty</label>
+                  <input className="num" type="number" min="1" style={{ width: 80 }} value={it.qty}
+                    onChange={(e) => setItem(it.id, 'qty', Math.max(1, parseInt(e.target.value) || 1))} aria-label="Quantity" />
+                  <label className="muted sm" style={{ margin: 0 }}>RM each</label>
+                  <input className="num" type="number" step="0.01" min="0" style={{ width: 100 }} value={(it.unitSen / 100).toFixed(2)}
+                    onChange={(e) => setItem(it.id, 'unitSen', toSen(e.target.value))} aria-label="Unit price" />
+                  <strong>{RM(it.qty * it.unitSen)}</strong>
+                </div>
+              </div>
+            ))}
+            <button className="btn full" style={{ marginTop: 8 }} onClick={addItem}>Add item</button>
+          </div>
+
+          {statedMismatch && (
+            <div className="full">
+              <div className="err">
+                The scanned total was {RM(statedTotalSen)} but items + charges add up to {RM(total)}.
+                Fix the items/charges, or trust the scan and ignore this.
+              </div>
             </div>
-          ))}
-          <div className="row"><strong>Receipt total</strong><strong>{RM(total)}</strong></div>
+          )}
+
+          <div className="full actions" style={{ marginTop: 0 }}>
+            <button className="btn p" onClick={() => { setStep('assign'); setError(''); }}>Next: who paid and who ate what</button>
+            <button className="btn d" onClick={() => { setDraft(null); setStep('capture'); }}>Discard</button>
+          </div>
         </div>
-
-        {statedMismatch && (
-          <div className="error">
-            ⚠ The scanned total was {RM(statedTotalSen)} but items + charges add up to {RM(total)}.
-            Fix the items/charges, or trust the scan and ignore this.
-          </div>
-        )}
-
-        <button className="btn big" onClick={() => { setStep('assign'); setError(''); }}>Next: who paid &amp; who ate what →</button>
-        <button className="btn ghost big" onClick={() => { setDraft(null); setStep('capture'); }}>Discard</button>
       </div>
     );
   }
@@ -264,104 +304,111 @@ export default function ReceiptTab({ me, group, refresh }) {
   // ---------- step: assign items to members + confirm ----------
   return (
     <div>
-      <h2>Receipt — split it</h2>
-      <div className="card">
-        <label>Paid by</label>
-        <div className="row btnrow">
-          {memberIds.map((m) => (
-            <button key={m} className={'btn pick' + (draft.paidBy === m ? ' selected' : '')}
-              onClick={() => setDraftField('paidBy', m)}>{userName(m)}</button>
-          ))}
-        </div>
+      <h2>Receipt</h2><p className="muted">Assign items, then post.</p>
+      <div className="seg">
+        <button onClick={() => { if (window.confirm('Discard this receipt draft?')) { setDraft(null); setStep('capture'); } }}>1 Capture</button>
+        <button onClick={() => setStep('review')}>2 Check</button>
+        <button className="on">3 Split</button>
       </div>
 
-      <h3>Items (tap member to assign)</h3>
-      {draft.items.map((it) => (
-        <div key={it.id} className="card">
-          <div className="row">
-            <span className="grow"><strong>{it.name}</strong></span>
-            <span>{RM(it.qty * it.unitSen)}</span>
-          </div>
-          <div className="row btnrow wrap">
+      <div className="grid">
+        <div className="card s7">
+          <label style={{ marginTop: 0 }}>Paid by</label>
+          <div className="btns">
             {memberIds.map((m) => (
-              <button key={m}
-                className={'btn pick' + ((it.claimedBy || []).includes(m) ? ' selected' : '')}
-                onClick={() => toggleClaim(it.id, m)}>{userName(m)}</button>
+              <button key={m} className={'chip' + (draft.paidBy === m ? ' on' : '')}
+                onClick={() => setDraftField('paidBy', m)}>{userName(m)}</button>
             ))}
-            <button className="btn ghost small" onClick={() => claimEveryone(it.id)}>Select everyone</button>
           </div>
-          {(it.claimedBy || []).length > 1 && (
-            <div className="card">
-              <div className="row small muted"><span>Split shared item</span></div>
-              <div className="row btnrow">
-                <button className={'btn pick' + (!it.customAmounts ? ' selected' : '')}
-                  onClick={() => setItem(it.id, 'customAmounts', undefined)}>Equal</button>
-                <button className={'btn pick' + (it.customAmounts ? ' selected' : '')}
-                  onClick={() => {
-                    const per = Math.floor((it.qty * it.unitSen) / it.claimedBy.length);
-                    const amounts = {};
-                    it.claimedBy.forEach((c, i) => (amounts[c] = i === 0 ? it.qty * it.unitSen - per * (it.claimedBy.length - 1) : per));
-                    setItem(it.id, 'customAmounts', amounts);
-                  }}>Custom RM</button>
+        </div>
+
+        <div className="card s5">
+          <strong>Who owes what</strong>
+          {memberIds.map((m) => (
+            <div key={m} className="row"><span>{userName(m)}</span><strong>{RM(calc.shares[m])}</strong></div>
+          ))}
+          <div className="row"><strong>Total</strong><strong className="pos">{RM(total)}</strong></div>
+        </div>
+
+        <div className="card full">
+          <strong>Assign items</strong>
+          <p className="muted sm">Tap a name to assign. Several names split the item.</p>
+          {draft.items.map((it) => (
+            <div key={it.id} className="item">
+              <div className="row free"><strong>{it.name}</strong><span>{RM(it.qty * it.unitSen)}</span></div>
+              <div className="btns" style={{ marginTop: 8 }}>
+                {memberIds.map((m) => (
+                  <button key={m} className={'chip' + ((it.claimedBy || []).includes(m) ? ' on' : '')}
+                    onClick={() => toggleClaim(it.id, m)}>{userName(m).replace(' (me)', '')}</button>
+                ))}
+                <button className="btn sm" onClick={() => claimEveryone(it.id)}>Select everyone</button>
               </div>
-              {it.customAmounts && (
-                <div>
-                  {it.claimedBy.map((c) => (
-                    <div key={c} className="row">
-                      <span>{userName(c)}</span>
-                      <input type="number" step="0.01" min="0" className="narrow"
-                        value={((it.customAmounts[c] || 0) / 100).toFixed(2)}
-                        onChange={(e) => setCustomAmount(it.id, c, toSen(e.target.value))} />
+
+              {(it.claimedBy || []).length > 1 && (
+                <div style={{ marginTop: 10 }}>
+                  <div className="seg" style={{ margin: 0 }}>
+                    <button className={!it.customAmounts ? 'on' : ''}
+                      onClick={() => setItem(it.id, 'customAmounts', undefined)}>Split equal</button>
+                    <button className={it.customAmounts ? 'on' : ''}
+                      onClick={() => {
+                        const per = Math.floor((it.qty * it.unitSen) / it.claimedBy.length);
+                        const amounts = {};
+                        it.claimedBy.forEach((c, i) => (amounts[c] = i === 0 ? it.qty * it.unitSen - per * (it.claimedBy.length - 1) : per));
+                        setItem(it.id, 'customAmounts', amounts);
+                      }}>Custom RM</button>
+                  </div>
+                  {it.customAmounts && (
+                    <div>
+                      {it.claimedBy.map((c) => (
+                        <div key={c} className="row free">
+                          <span className="muted">{userName(c).replace(' (me)', '')}</span>
+                          <input className="num" type="number" step="0.01" min="0"
+                            value={((it.customAmounts[c] || 0) / 100).toFixed(2)}
+                            onChange={(e) => setCustomAmount(it.id, c, toSen(e.target.value))} />
+                        </div>
+                      ))}
+                      {it.claimedBy.reduce((a, c) => a + (it.customAmounts[c] || 0), 0) !== it.qty * it.unitSen && (
+                        <div className="err">Custom amounts must add up to {RM(it.qty * it.unitSen)}.</div>
+                      )}
                     </div>
-                  ))}
-                  {it.claimedBy.reduce((a, c) => a + (it.customAmounts[c] || 0), 0) !== it.qty * it.unitSen && (
-                    <div className="error">Custom amounts must add up to {RM(it.qty * it.unitSen)}.</div>
                   )}
                 </div>
               )}
             </div>
-          )}
-        </div>
-      ))}
-
-      <h3>Shared items mode (non-item defaults)</h3>
-      <div className="row btnrow">
-        <button className={'btn pick' + (draft.sharedMode === 'equal' ? ' selected' : '')}
-          onClick={() => setDraftField('sharedMode', 'equal')}>Split equal</button>
-        <button className={'btn pick' + (draft.sharedMode === 'custom' ? ' selected' : '')}
-          onClick={() => setDraftField('sharedMode', 'custom')}>Custom shares</button>
-      </div>
-      {draft.sharedMode === 'custom' && (
-        <div className="card">
-          {memberIds.map((m) => (
-            <div key={m} className="row">
-              <span>{userName(m)}</span>
-              <input type="number" min="1" className="narrow" value={draft.customShares[m] || 1}
-                onChange={(e) => setDraft((d) => ({ ...d, customShares: { ...d.customShares, [m]: Math.max(1, parseInt(e.target.value) || 1) } }))} />
-            </div>
           ))}
+
+          <h3 style={{ marginTop: 8 }}>Shared items mode (non-item defaults)</h3>
+          <div className="seg" style={{ margin: 0 }}>
+            <button className={draft.sharedMode === 'equal' ? 'on' : ''}
+              onClick={() => setDraftField('sharedMode', 'equal')}>Split equal</button>
+            <button className={draft.sharedMode === 'custom' ? 'on' : ''}
+              onClick={() => setDraftField('sharedMode', 'custom')}>Custom shares</button>
+          </div>
+          {draft.sharedMode === 'custom' && (
+            <div>
+              {memberIds.map((m) => (
+                <div key={m} className="row free">
+                  <span className="muted">{userName(m).replace(' (me)', '')}</span>
+                  <input className="num" type="number" min="1" value={draft.customShares[m] || 1}
+                    onChange={(e) => setDraft((d) => ({ ...d, customShares: { ...d.customShares, [m]: Math.max(1, parseInt(e.target.value) || 1) } }))} />
+                </div>
+              ))}
+            </div>
+          )}
+          <p className="muted sm" style={{ marginTop: 10 }}>Tax, service charge, discount and rounding are prorated by each person's item subtotal.</p>
         </div>
-      )}
-      <p className="muted small">Tax, service charge, discount and rounding are prorated by each person's item subtotal.</p>
 
-      <h3>Who owes what</h3>
-      <div className="card">
-        {memberIds.map((m) => (
-          <div key={m} className="row"><span>{userName(m)}</span><strong>{RM(calc.shares[m])}</strong></div>
-        ))}
-        <div className="row"><strong>Total</strong><strong>{RM(total)}</strong></div>
+        {error && <div className="full err">{error}</div>}
+        {unclaimed.length > 0 && (
+          <div className="full err">{unclaimed.length} item(s) unassigned — every item needs at least one member.</div>
+        )}
+
+        <div className="full actions" style={{ marginTop: 0 }}>
+          <button className="btn p" onClick={post} disabled={unclaimed.length > 0 || totalMismatch}>Post receipt</button>
+          <button className="btn" onClick={() => setStep('review')}>Back to items</button>
+          <button className="btn d" onClick={() => { setDraft(null); setStep('capture'); }}>Discard</button>
+        </div>
       </div>
-
-      {error && <div className="error">{error}</div>}
-      {unclaimed.length > 0 && (
-        <div className="error">{unclaimed.length} item(s) unassigned — every item needs at least one member.</div>
-      )}
-
-      <button className="btn big" onClick={post} disabled={unclaimed.length > 0 || totalMismatch}>
-        Post receipt
-      </button>
-      <button className="btn ghost big" onClick={() => setStep('review')}>← Back to items</button>
-      <button className="btn ghost big" onClick={() => { setDraft(null); setStep('capture'); }}>Discard</button>
     </div>
   );
 }

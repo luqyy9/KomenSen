@@ -89,7 +89,13 @@ export async function POST(request) {
 
   // sidecar envelope: { status, data: { text, lines, confidence } }
   const data = ocrJson.data || ocrJson;
-  const raw = { lines: data.lines, text: data.text, confidence: data.confidence };
+  // The GHCR sidecar returns lines as an array of per-line groups:
+  // [[{ text, box, confidence }], ...] — the local python sidecar and the
+  // parser both expect a flat [{ text, confidence }, ...]. Flatten groups.
+  const rawLines = Array.isArray(data.lines)
+    ? data.lines.flatMap((group) => (Array.isArray(group) ? group : [group]))
+    : data.lines;
+  const raw = { lines: rawLines, text: data.text, confidence: data.confidence };
   const parsed = docType === 'utility' ? parseUtilityBill(raw) : parseReceipt(raw);
   const mismatch = parsed.unreadable ? null : computeMismatch(parsed);
   return NextResponse.json({ parsed, mismatch });
